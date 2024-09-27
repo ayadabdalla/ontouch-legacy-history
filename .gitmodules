@@ -1,0 +1,3 @@
+[submodule "robot-control-stack"]
+	path = robot-control-stack
+	url = git@github.com:utn-mi/robot-control-stack.git
