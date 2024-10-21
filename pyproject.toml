@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=42", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ontouch"
+version = "0.1.0"
+description = "A description of my package"
+authors = [{name = "Abdullah Ayad", email = "abdalla.ayad@utn.de"}]
+
+# Include all packages (directories with __init__.py)
+[tool.setuptools.packages.find]
+where = ["."]
