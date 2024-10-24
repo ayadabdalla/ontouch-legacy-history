@@ -1,9 +1,6 @@
-import cv2
-from matplotlib import pyplot as plt
 import numpy as np
 import open3d as o3d
-import logging
-
+from calibration.calibrate_extrinsics_einweg import compute_fixed_extrinsics
 from utils.camera import compute_camera_matrices, get_camera_resolution
 
 def point_cloud_info(pcd, logger,display=False):
@@ -129,9 +126,10 @@ def reconstruct_3d_hardware(cameras,camera_set, logger, display=False):
 
         # Compute camera matrices
         intrinsic_matrix = intrisics_matrices[camera_name]['depth']
+        extrinsic_matrix = compute_fixed_extrinsics(camera_name)
         # extrinsic_matrix, intrinsic_matrix = compute_camera_matrices(env, camera_name)
         
         # Perform 3D reconstruction
-        pcd+= rgbd_to_pcd(intrinsic_matrix, resolutions[camera_name]['depth'], rgb, depth, np.eye(4), logger)
+        pcd+= rgbd_to_pcd(intrinsic_matrix, resolutions[camera_name]['depth'], rgb, depth, extrinsic_matrix, logger)
     xs,ys,zs = point_cloud_info(pcd, logger, display)
     return pcd
