@@ -103,3 +103,35 @@ def reconstruct_3d_from_observation(obs, env, camera_names, logger, display=Fals
         pcd+= rgbd_to_pcd(intrinsic_matrix, get_camera_resolution(env), rgb, depth, extrinsic_matrix, logger)
     xs,ys,zs = point_cloud_info(pcd, logger, display)
     return pcd
+
+def reconstruct_3d_hardware(cameras,camera_set, logger, display=False):
+    """
+    Perform 3D reconstruction from observation data.
+    
+    Parameters:
+    obs (dict): Observation data containing depth and RGB frames.
+    env_rel: Environment-related data to compute camera matrices.
+    
+    Returns:
+    o3d.geometry.PointCloud: The reconstructed point cloud.
+    """
+    frameset = camera_set.get_latest_frames()
+    intrisics_matrices=camera_set.get_device_intrinsics(cameras)
+    resolutions=camera_set.get_device_resolutions(cameras)
+    # Initialize point cloud
+    pcd = o3d.geometry.PointCloud()
+    for camera_name in cameras.keys():
+        # Get camera information from the environment
+        depth = frameset.frames[camera_name].camera.depth.data
+        # log depth statistics
+        logger.info(f"Depth statistics: min={np.min(depth)}, max={np.max(depth)}, mean={np.mean(depth)}")
+        rgb = frameset.frames[camera_name].camera.color.data
+
+        # Compute camera matrices
+        intrinsic_matrix = intrisics_matrices[camera_name]['depth']
+        # extrinsic_matrix, intrinsic_matrix = compute_camera_matrices(env, camera_name)
+        
+        # Perform 3D reconstruction
+        pcd+= rgbd_to_pcd(intrinsic_matrix, resolutions[camera_name]['depth'], rgb, depth, np.eye(4), logger)
+    xs,ys,zs = point_cloud_info(pcd, logger, display)
+    return pcd
