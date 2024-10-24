@@ -1,9 +1,10 @@
 import logging
 import traceback
 
+import cv2
 import numpy as np
 import open3d as o3d
-from utils.threeD_rendering import point_cloud_info, reconstruct_3d_from_observation
+from utils.threed_rendering import point_cloud_info, reconstruct_3d_from_observation
 from rcsss.control.fr3_desk import FCI, Desk, DummyResourceManager
 from rcsss.control.utils import load_creds_fr3_desk
 from rcsss.envs.base import ControlMode, RobotInstance
@@ -77,9 +78,18 @@ def main():
         env_rel.reset()
 
     # move 1cm in x direction (forward) and close gripper
-    act = {"tquart": [0.01, 0.01, 0, 0, 0, 0, 1], "gripper": 0}
+    env_rel.get_wrapper_attr("sim").open_gui()
+    act = {"tquart": [0, 0, 0, 0, 0, 0, 1], "gripper": 0}
     obs, reward, terminated, truncated, info = env_rel.step(act)
-    camera_names = ["bird-eye-cam", "side-cam", "front-cam", "rside-cam", "back-cam"]
+    # camera_names = ["bird-eye-cam", "side-cam", "front-cam", "rside-cam", "back-cam"] #free world with multiple cameras
+    camera_names = ["wrist_0","wrist_1", "default_free"] # lab file
+    # get rgb and depth images from the environment
+    depth = obs["frames"]["wrist_1"]["depth"]
+    rgb = obs["frames"]["wrist_1"]["rgb"]
+    # show rgb and depth images
+    # cv2.imshow("rgb", rgb)
+    # cv2.imshow("depth", depth)
+    # cv2.waitKey()
     pcd = reconstruct_3d_from_observation(obs, env_rel, camera_names, logger, display=True)
 
 
