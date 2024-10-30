@@ -5,9 +5,9 @@ from scipy.spatial.transform import Rotation as R
 from rcsss.envs.factories import default_realsense
 
 FONT = cv2.FONT_HERSHEY_SIMPLEX
-camera_name = "bird-eye"
-camera_serial = "243522070364"
-camera_dict = {"bird-eye":"243522070364"}
+# camera_name = "bird-eye"
+# camera_serial = "243522070364"
+# camera_dict = {"bird-eye":"243522070364"}
 
 camera_name = 'wrist'
 camera_serial = '244222071045'
@@ -115,6 +115,8 @@ if __name__ == "__main__":
     while True:
         # store the pose in a file if it is not None
         pose = marker_detector.estimate_pose()
+        print(pose)
+        print(np.linalg.inv(pose))
         if pose is not None:
             file = open(f"marker_pose_{camera_name}.txt", "w")
             file.write(str(pose))

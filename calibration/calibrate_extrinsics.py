@@ -40,6 +40,7 @@ def compute_fixed_extrinsics(camera_name):
     robot pose is when the ee is at the aruco marker origin,
       looking down, seen in the camera"""
     # get directory of the current file
+    camera_name = camera_name.split("_")[0]
     dir=os.path.dirname(os.path.abspath(__file__))
     pose_txt = open(f"{dir}/robot_pose_{camera_name}.txt", "r").read()
     marker_txt = open(f"{dir}/marker_pose_{camera_name}.txt", "r").read()
@@ -58,19 +59,20 @@ def compute_fixed_extrinsics(camera_name):
 
 def compute_wrist_camera_extrinsics(camera_name):
     dir=os.path.dirname(os.path.abspath(__file__))
-    initial_robot_pose_txt = open(f"{dir}/robot_pose_{camera_name}.txt", "r").read()
+    #remove any underscore and the following characters in the camera name
+    camera_name = camera_name.split("_")[0]
     marker_txt = open(f"{dir}/marker_pose_{camera_name}.txt", "r").read() 
-    final_robot_pose_txt = open(f"{dir}/robot_pose_{camera_name}_final.txt", "r").read()
-    ee_to_robot_initial = parse_pose_from_fci_info(initial_robot_pose_txt)
-    ee_to_robot_final = parse_pose_from_fci_info(final_robot_pose_txt)
-    marker_to_ee_translation = np.array([0, 0, (ee_to_robot_final[2,3] - ee_to_robot_initial[2,3])])
-    ee_to_marker_rotation = marker_to_ee_rotation = np.eye(3)
-    marker_to_ee_rotation[2, 2] = -marker_to_ee_rotation[2, 2]  # invert the z-axis
-    marker_to_ee_rotation[1, 1] = -marker_to_ee_rotation[1, 1]  # invert the y-axis, depends on the robot orientation around z-axis
+    robot_pose_txt = open(f"{dir}/robot_pose_{camera_name}.txt", "r").read()
+    ee_to_robot = parse_pose_from_fci_info(robot_pose_txt)
+    marker_to_ee_translation = np.array([0, 0, (ee_to_robot[2,3])])
+    print(marker_to_ee_translation)
+    ee_to_marker_rotation = marker_to_ee_rotation = ee_to_robot[:3,:3]
     marker_to_ee = rt2hom(marker_to_ee_rotation, marker_to_ee_translation)
     marker_to_camera = parse_marker_to_camera(marker_txt)
     camera_to_marker = np.linalg.inv(marker_to_camera)
-    camera_to_ee = marker_to_ee @ camera_to_marker
+    # get determinant of the matrix
+    print(np.linalg.det(camera_to_marker))
+    camera_to_ee =  marker_to_ee @ camera_to_marker
     return camera_to_ee
 
 # Get the 4x4 matrix

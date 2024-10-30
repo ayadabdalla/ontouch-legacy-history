@@ -121,15 +121,15 @@ def reconstruct_3d_hardware(cameras,camera_set, logger, display=False, pose=None
     for camera_name in cameras.keys():
         # Get camera information from the environment
         depth = frameset.frames[camera_name].camera.depth.data
-        # show the depth image using cv2
-        cv2.imshow('depth',depth)
-        # show values on hover
-        cv2.setMouseCallback('depth', show_values)
-        # define show_values function
-        def show_values(event, x, y, flags, param):
-            if event == cv2.EVENT_LBUTTONDBLCLK:
-                print(depth[y,x])
-        cv2.waitKey()
+        # # show the depth image using cv2
+        # cv2.imshow('depth',depth)
+        # # show values on hover
+        # cv2.setMouseCallback('depth', show_values)
+        # # define show_values function
+        # def show_values(event, x, y, flags, param):
+        #     if event == cv2.EVENT_LBUTTONDBLCLK:
+        #         print(depth[y,x])
+        # cv2.waitKey()
 
         # log depth statistics
         logger.info(f"Depth statistics: min={np.min(depth)}, max={np.max(depth)}, mean={np.mean(depth)}")
@@ -137,7 +137,7 @@ def reconstruct_3d_hardware(cameras,camera_set, logger, display=False, pose=None
 
         # Compute camera matrices
         intrinsic_matrix = intrisics_matrices[camera_name]['depth']
-        extrinsic_matrix = compute_fixed_extrinsics(camera_name)
+        # extrinsic_matrix = compute_fixed_extrinsics(camera_name)
         if True: #TODO: change to a flag indicating wrist camera
             camera_to_ee = compute_wrist_camera_extrinsics(camera_name)
             ee_to_robot = pose
