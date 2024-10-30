@@ -1,1 +1,2 @@
 .ontouch_venv
+*__pycache__*

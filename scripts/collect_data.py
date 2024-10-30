@@ -4,7 +4,7 @@ import traceback
 import cv2
 import numpy as np
 import open3d as o3d
-from utils.threeD_rendering import point_cloud_info, reconstruct_3d_from_observation
+from utils.threed_rendering import point_cloud_info, reconstruct_3d_from_observation
 from rcsss.control.fr3_desk import FCI, Desk, DummyResourceManager
 from rcsss.control.utils import load_creds_fr3_desk
 from rcsss.envs.base import ControlMode, RobotInstance

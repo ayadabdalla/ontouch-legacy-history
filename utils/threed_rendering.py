@@ -1,6 +1,7 @@
+import cv2
 import numpy as np
 import open3d as o3d
-from calibration.calibrate_extrinsics_einweg import compute_fixed_extrinsics
+from calibration.calibrate_extrinsics import compute_fixed_extrinsics, compute_wrist_camera_extrinsics
 from utils.camera import compute_camera_matrices, get_camera_resolution
 
 def point_cloud_info(pcd, logger,display=False):
@@ -101,7 +102,7 @@ def reconstruct_3d_from_observation(obs, env, camera_names, logger, display=Fals
     xs,ys,zs = point_cloud_info(pcd, logger, display)
     return pcd
 
-def reconstruct_3d_hardware(cameras,camera_set, logger, display=False):
+def reconstruct_3d_hardware(cameras,camera_set, logger, display=False, pose=None):
     """
     Perform 3D reconstruction from observation data.
     
@@ -120,6 +121,16 @@ def reconstruct_3d_hardware(cameras,camera_set, logger, display=False):
     for camera_name in cameras.keys():
         # Get camera information from the environment
         depth = frameset.frames[camera_name].camera.depth.data
+        # show the depth image using cv2
+        cv2.imshow('depth',depth)
+        # show values on hover
+        cv2.setMouseCallback('depth', show_values)
+        # define show_values function
+        def show_values(event, x, y, flags, param):
+            if event == cv2.EVENT_LBUTTONDBLCLK:
+                print(depth[y,x])
+        cv2.waitKey()
+
         # log depth statistics
         logger.info(f"Depth statistics: min={np.min(depth)}, max={np.max(depth)}, mean={np.mean(depth)}")
         rgb = frameset.frames[camera_name].camera.color.data
@@ -127,6 +138,10 @@ def reconstruct_3d_hardware(cameras,camera_set, logger, display=False):
         # Compute camera matrices
         intrinsic_matrix = intrisics_matrices[camera_name]['depth']
         extrinsic_matrix = compute_fixed_extrinsics(camera_name)
+        if True: #TODO: change to a flag indicating wrist camera
+            camera_to_ee = compute_wrist_camera_extrinsics(camera_name)
+            ee_to_robot = pose
+            extrinsic_matrix = np.linalg.inv(ee_to_robot @ camera_to_ee) # camera to robot base transformation
         # extrinsic_matrix, intrinsic_matrix = compute_camera_matrices(env, camera_name)
         
         # Perform 3D reconstruction

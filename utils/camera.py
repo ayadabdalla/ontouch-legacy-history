@@ -19,24 +19,22 @@ def get_camera_transformation(data, camera_id):
     return np.linalg.inv(rt2hom(camera_rotation, camera_position))  # world to camera transformation
 
 def get_camera_body_transformation(model, camera_id):
-    """Retrieve the transformation matrix for the world to camera. Move two bodies up the hierarchy."""
-    camera_position = model.cam_pos0[camera_id] # camera position in world frame
-    camera_rotation = model.cam_mat0[camera_id].reshape(3, 3) # rotation of camera in the world frame
-    camera_rotation = -camera_rotation #
-    camera_rotation[:, 1] = -camera_rotation[:, 1]  # align the z axis of the camera with its lens direction, keeping a right-hand coordinate system
-
+    """Retrieve the transformation matrix for the hand to camera"""
+    camera_position = model.cam_pos[camera_id] # camera point position in camera body frame
+    camera_rotation = qua2mat(model.cam_quat[camera_id]) # rotation of camera in the camera body frame
+    # camera_rotation = -camera_rotation #
+    # camera_rotation[:, 1] = -camera_rotation[:, 1]  # align the z axis of the camera with its lens direction, keeping a right-hand coordinate system
+    camera_pose = rt2hom(camera_rotation, camera_position) # camera point to camera body transformation
+    print(camera_pose,'camera_pose')
     #get camera body id
     camera_body_id = model.cam_bodyid[camera_id]
-    #get the body id of the parent body
-    parent_body_id = model.body_parentid[camera_body_id]
-    # get body transformation
-    body_0_to_body_1 = model.body_pos[parent_body_id] # body 0 to body 1 transformation
-    body_0_to_body_1_rot = qua2mat(model.body_quat[parent_body_id]) # body 0 to body 1 rotation
-    body_0_to_body_1 = rt2hom(body_0_to_body_1_rot, body_0_to_body_1) # body 0 to body 1 transformation
-
-    camera_to_body_0 = rt2hom(camera_rotation, camera_position) # camera to body 0 transformation
-    camera_to_body_1 = body_0_to_body_1 @ camera_to_body_0 # camera to body 1 transformation
-    return np.linalg.inv(camera_to_body_1)  # world to camera transformation
+    camerabody_to_body = model.body_pos[camera_body_id] # camera body to parent body position
+    camerabody_to_body_rot = qua2mat(model.body_quat[camera_body_id]) # camera body to parent body rotation
+    camerabody_to_body = rt2hom(camerabody_to_body_rot, camerabody_to_body) # camera body to parent body transformation
+    print(camerabody_to_body,'camerabody_to_body')
+    camera_to_body = camera_pose @ camerabody_to_body # camera to camera body parent body transformation
+    print(camera_to_body,'camera_to_body')
+    return np.linalg.inv(camera_to_body)  # camera body parent body to camera transformation
 
 def calculate_intrinsic_matrix(cam_fovy, resolution):
     """
