@@ -102,7 +102,9 @@ def reconstruct_3d_from_observation(obs, env, camera_names, logger, display=Fals
     xs,ys,zs = point_cloud_info(pcd, logger, display)
     return pcd
 
-def reconstruct_3d_hardware(cameras,camera_set, logger, display=False, pose=None):
+def reconstruct_3d_hardware(cameras, cameras_dynamic_state, camera_set, 
+                            logger, display=False, dynamic_poses=None, 
+                            robot_to_world_poses=None):
     """
     Perform 3D reconstruction from observation data.
     
@@ -113,6 +115,7 @@ def reconstruct_3d_hardware(cameras,camera_set, logger, display=False, pose=None
     Returns:
     o3d.geometry.PointCloud: The reconstructed point cloud.
     """
+    assert len(cameras_dynamic_state) == len(cameras) == len(dynamic_poses) == len(robot_to_world_poses)
     frameset = camera_set.get_latest_frames()
     intrisics_matrices=camera_set.get_device_intrinsics(cameras)
     resolutions=camera_set.get_device_resolutions(cameras)
@@ -121,29 +124,20 @@ def reconstruct_3d_hardware(cameras,camera_set, logger, display=False, pose=None
     for camera_name in cameras.keys():
         # Get camera information from the environment
         depth = frameset.frames[camera_name].camera.depth.data
-        # # show the depth image using cv2
-        # cv2.imshow('depth',depth)
-        # # show values on hover
-        # cv2.setMouseCallback('depth', show_values)
-        # # define show_values function
-        # def show_values(event, x, y, flags, param):
-        #     if event == cv2.EVENT_LBUTTONDBLCLK:
-        #         print(depth[y,x])
-        # cv2.waitKey()
-
+        rgb = frameset.frames[camera_name].camera.color.data
         # log depth statistics
         logger.info(f"Depth statistics: min={np.min(depth)}, max={np.max(depth)}, mean={np.mean(depth)}")
-        rgb = frameset.frames[camera_name].camera.color.data
-
         # Compute camera matrices
         intrinsic_matrix = intrisics_matrices[camera_name]['depth']
-        # extrinsic_matrix = compute_fixed_extrinsics(camera_name)
-        if True: #TODO: change to a flag indicating wrist camera
-            camera_to_ee = compute_wrist_camera_extrinsics(camera_name)
-            ee_to_robot = pose
-            extrinsic_matrix = np.linalg.inv(ee_to_robot @ camera_to_ee) # camera to robot base transformation
-        # extrinsic_matrix, intrinsic_matrix = compute_camera_matrices(env, camera_name)
-        
+        for camera_info in cameras.values():
+            dynamic_camera = camera_info[0]
+            if dynamic_camera:
+                camera_to_ee = compute_wrist_camera_extrinsics(camera_name)
+                ee_to_robot = dynamic_poses.popleft()
+                robot_to_world = robot_to_world_poses.popleft()
+                extrinsic_matrix = np.linalg.inv(robot_to_world @ ee_to_robot @ camera_to_ee) # camera to world transformation
+            else:
+                extrinsic_matrix = compute_fixed_extrinsics(camera_name)      
         # Perform 3D reconstruction
         pcd+= rgbd_to_pcd(intrinsic_matrix, resolutions[camera_name]['depth'], rgb, depth, extrinsic_matrix, logger)
     xs,ys,zs = point_cloud_info(pcd, logger, display)
