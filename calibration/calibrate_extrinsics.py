@@ -8,13 +8,29 @@ import numpy as np
 from rcsss.envs.base import RobotInstance
 
 from utils.transformations import rt2hom
+import logging
 
 ROBOT_IP = "192.168.101.1"
 ROBOT_INSTANCE = RobotInstance.HARDWARE
 # replace this with a path to a robot urdf file if you dont have the utn models
 URDF_PATH = None
 # camera_name="bird-eye"
-camera_name="wrist"
+camera_name = "wrist"
+
+# Create a logger
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.DEBUG)
+
+# Create a file handler and set the log level
+file_handler = logging.FileHandler("calibration.log")
+file_handler.setLevel(logging.DEBUG)
+
+# Create a formatter and add it to the file handler
+formatter = logging.Formatter("%(asctime)s - %(levelname)s - %(message)s")
+file_handler.setFormatter(formatter)
+
+# Add the file handler to the logger
+logger.addHandler(file_handler)
 
 
 def parse_pose_from_fci_info(input_str):
@@ -41,7 +57,7 @@ def compute_fixed_extrinsics(camera_name):
       looking down, seen in the camera"""
     # get directory of the current file
     camera_name = camera_name.split("_")[0]
-    dir=os.path.dirname(os.path.abspath(__file__))
+    dir = os.path.dirname(os.path.abspath(__file__))
     pose_txt = open(f"{dir}/robot_pose_{camera_name}.txt", "r").read()
     marker_txt = open(f"{dir}/marker_pose_{camera_name}.txt", "r").read()
     ee_to_robot = parse_pose_from_fci_info(pose_txt)
@@ -57,35 +73,29 @@ def compute_fixed_extrinsics(camera_name):
     camera_to_world = camera_to_robot = marker_to_robot @ camera_to_marker
     return np.linalg.inv(camera_to_world)
 
+
 def compute_wrist_camera_extrinsics(camera_name):
-    dir=os.path.dirname(os.path.abspath(__file__))
-    #remove any underscore and the following characters in the camera name
-    camera_name = camera_name.split("_")[0]
-    marker_txt = open(f"{dir}/marker_pose_{camera_name}.txt", "r").read() 
+    dir = os.path.dirname(os.path.abspath(__file__))
+    camera_name = camera_name.split("_")[
+        0
+    ]  # remove any underscore and the following characters in the camera name
+    marker_txt = open(f"{dir}/marker_pose_{camera_name}.txt", "r").read()
     robot_pose_txt = open(f"{dir}/robot_pose_{camera_name}.txt", "r").read()
     ee_to_robot = parse_pose_from_fci_info(robot_pose_txt)
-    marker_to_ee_translation = np.array([0, 0, (ee_to_robot[2,3])])
-    print(marker_to_ee_translation)
-    ee_to_marker_rotation = marker_to_ee_rotation = ee_to_robot[:3,:3]
+    marker_to_ee_translation = np.array([0, 0, (ee_to_robot[2, 3])])
+    logger.debug("marker to ee translation: %s", marker_to_ee_translation)
+    ee_to_marker_rotation = marker_to_ee_rotation = ee_to_robot[:3, :3]
     marker_to_ee = rt2hom(marker_to_ee_rotation, marker_to_ee_translation)
     marker_to_camera = parse_marker_to_camera(marker_txt)
     camera_to_marker = np.linalg.inv(marker_to_camera)
-    # get determinant of the matrix
-    print(np.linalg.det(camera_to_marker))
-    camera_to_ee =  marker_to_ee @ camera_to_marker
+    logger.debug(
+        "determinant of camera to ee rotation: %s", np.linalg.det(camera_to_marker)
+    )  # get determinant of the matrix
+    camera_to_ee = marker_to_ee @ camera_to_marker
     return camera_to_ee
+
 
 # Get the 4x4 matrix
 if __name__ == "__main__":
-    with open(f"robot_pose_{camera_name}.txt", "r") as file:
-        pose_txt = file.read()
-    with open(f"marker_pose_{camera_name}.txt", "r") as file:
-        marker_txt = file.read()
-    # ee_to_robot = parse_pose_from_fci_info(pose_txt)
-    # marker_to_camera = parse_marker_to_camera(marker_txt)
-    # world_to_camera = compute_fixed_extrinsics(camera_name)
-    camera_to_ee=compute_wrist_camera_extrinsics("wrist")
-    print(camera_to_ee)
-    # print(ee_to_robot,"ee_to_robot")
-    # print(marker_to_camera,"marker_to_camera")
-    # print(world_to_camera,"world_to_camera also robot_to_camera")
+    camera_to_ee = compute_wrist_camera_extrinsics("wrist")
+    logger.debug("camera to ee: %s", camera_to_ee)
