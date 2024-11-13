@@ -1,7 +1,10 @@
 import cv2
 import numpy as np
 import open3d as o3d
-from calibration.calibrate_extrinsics import compute_fixed_extrinsics, compute_wrist_camera_extrinsics
+from calibration.calibrate_extrinsics import (
+    compute_fixed_extrinsics,
+    compute_wrist_camera_extrinsics,
+)
 from utils.camera import compute_camera_matrices, get_camera_resolution
 
 def point_cloud_info(pcd, logger,display=False):
@@ -74,14 +77,15 @@ def rgbd_to_pcd(intrinsics, resolution, im, dep_im, extrinsic, logger, display=F
     point_cloud_info(pcd, logger, display)
     return pcd
 
+
 def reconstruct_3d_from_observation(obs, env, camera_names, logger, display=False):
     """
     Perform 3D reconstruction from observation data.
-    
+
     Parameters:
     obs (dict): Observation data containing depth and RGB frames.
     env_rel: Environment-related data to compute camera matrices.
-    
+
     Returns:
     o3d.geometry.PointCloud: The reconstructed point cloud.
     """
@@ -91,54 +95,94 @@ def reconstruct_3d_from_observation(obs, env, camera_names, logger, display=Fals
         # Get camera information from the environment
         depth = obs["frames"][camera_name]["depth"]
         # log depth statistics
-        logger.info(f"Depth statistics: min={np.min(depth)}, max={np.max(depth)}, mean={np.mean(depth)}")
+        logger.info(
+            f"Depth statistics: min={np.min(depth)}, max={np.max(depth)}, mean={np.mean(depth)}"
+        )
         rgb = obs["frames"][camera_name]["rgb"]
 
         # Compute camera matrices
         extrinsic_matrix, intrinsic_matrix = compute_camera_matrices(env, camera_name)
-        
+
         # Perform 3D reconstruction
-        pcd+= rgbd_to_pcd(intrinsic_matrix, get_camera_resolution(env), rgb, depth, extrinsic_matrix, logger)
-    xs,ys,zs = point_cloud_info(pcd, logger, display)
+        pcd += rgbd_to_pcd(
+            intrinsic_matrix,
+            get_camera_resolution(env),
+            rgb,
+            depth,
+            extrinsic_matrix,
+            logger,
+        )
+    xs, ys, zs = point_cloud_info(pcd, logger, display)
     return pcd
 
-def reconstruct_3d_hardware(cameras, cameras_dynamic_state, camera_set, 
-                            logger, display=False, dynamic_poses=None, 
-                            robot_to_world_poses=None):
+
+def reconstruct_3d_hardware(
+    cameras,
+    cameras_dynamic_state,
+    camera_set,
+    logger,
+    display=False,
+    dynamic_poses=None,
+    robot_to_world_poses=None,
+):
     """
     Perform 3D reconstruction from observation data.
-    
+
     Parameters:
     obs (dict): Observation data containing depth and RGB frames.
     env_rel: Environment-related data to compute camera matrices.
-    
+
     Returns:
     o3d.geometry.PointCloud: The reconstructed point cloud.
     """
-    assert len(cameras_dynamic_state) == len(cameras) == len(dynamic_poses) == len(robot_to_world_poses)
+    try:
+        assert (
+            len(cameras_dynamic_state)
+            == len(cameras)
+            == len(dynamic_poses)
+            == len(robot_to_world_poses)
+        ), "Assertion failed: Lengths of cameras_dynamic_state, cameras, dynamic_poses, and robot_to_world_poses do not match."
+    except AssertionError as e:
+            logger.error(f"Assertion failed: {e}\n"
+                         f"Length of cameras_dynamic_state: {len(cameras_dynamic_state)}\n"
+                         f"Length of cameras: {len(cameras)}\n"
+                         f"Length of dynamic_poses: {len(dynamic_poses)}\n"
+                         f"Length of robot_to_world_poses: {len(robot_to_world_poses)}")
+            raise
     frameset = camera_set.get_latest_frames()
-    intrisics_matrices=camera_set.get_device_intrinsics(cameras)
-    resolutions=camera_set.get_device_resolutions(cameras)
+    intrisics_matrices = camera_set.get_device_intrinsics(cameras)
+    resolutions = camera_set.get_device_resolutions(cameras)
     # Initialize point cloud
     pcd = o3d.geometry.PointCloud()
-    for camera_name in cameras.keys():
+    for _,(camera_name,camera_info) in enumerate(cameras.items()):
         # Get camera information from the environment
         depth = frameset.frames[camera_name].camera.depth.data
         rgb = frameset.frames[camera_name].camera.color.data
         # log depth statistics
-        logger.info(f"Depth statistics: min={np.min(depth)}, max={np.max(depth)}, mean={np.mean(depth)}")
+        logger.info(
+            f"Depth statistics: min={np.min(depth)}, max={np.max(depth)}, mean={np.mean(depth)}, camera_name={camera_name}"
+        )
         # Compute camera matrices
-        intrinsic_matrix = intrisics_matrices[camera_name]['depth']
-        for camera_info in cameras.values():
-            dynamic_camera = camera_info[0]
-            if dynamic_camera:
-                camera_to_ee = compute_wrist_camera_extrinsics(camera_name)
-                ee_to_robot = dynamic_poses.popleft()
-                robot_to_world = robot_to_world_poses.popleft()
-                extrinsic_matrix = np.linalg.inv(robot_to_world @ ee_to_robot @ camera_to_ee) # camera to world transformation
-            else:
-                extrinsic_matrix = compute_fixed_extrinsics(camera_name)      
+        intrinsic_matrix = intrisics_matrices[camera_name]["depth"]
+        resolution = resolutions[camera_name]["depth"]
+        dynamic_camera = camera_info[0]
+        if dynamic_camera:
+            camera_to_ee = compute_wrist_camera_extrinsics(camera_name)
+            ee_to_robot = dynamic_poses.popleft()
+            robot_to_world = robot_to_world_poses.popleft()
+            extrinsic_matrix = np.linalg.inv(
+                robot_to_world @ ee_to_robot @ camera_to_ee
+            )  # camera to world transformation
+        else:
+            extrinsic_matrix = compute_fixed_extrinsics(camera_name) # depends on robot pose measurement to aruco marker recordings
         # Perform 3D reconstruction
-        pcd+= rgbd_to_pcd(intrinsic_matrix, resolutions[camera_name]['depth'], rgb, depth, extrinsic_matrix, logger)
-    xs,ys,zs = point_cloud_info(pcd, logger, display)
+        pcd += rgbd_to_pcd(
+            intrinsic_matrix,
+            resolution,
+            rgb,
+            depth,
+            extrinsic_matrix,
+            logger,
+        )
+    xs, ys, zs = point_cloud_info(pcd, logger, display)
     return pcd
