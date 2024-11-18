@@ -62,12 +62,13 @@ def compute_fixed_extrinsics(camera_name):
     marker_txt = open(f"{dir}/marker_pose_{camera_name}.txt", "r").read()
     ee_to_robot = parse_pose_from_fci_info(pose_txt)
     marker_to_camera = parse_marker_to_camera(marker_txt)
+    #### manual ###
     ee_to_marker = marker_to_ee = np.eye(4)
     marker_to_ee[2, 2] = -marker_to_ee[2, 2]  # invert the z-axis
     marker_to_ee[1, 1] = -marker_to_ee[
         1, 1
     ]  # invert the y-axis, depends on the robot orientation around z-axis
-    # change to account also for translation offset if needed
+    ########
     marker_to_robot = ee_to_robot @ marker_to_ee
     camera_to_marker = np.linalg.inv(marker_to_camera)
     camera_to_world = camera_to_robot = marker_to_robot @ camera_to_marker
