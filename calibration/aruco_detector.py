@@ -1,3 +1,4 @@
+import time
 import numpy as np
 import cv2
 import cv2.aruco as aruco
@@ -9,10 +10,14 @@ FONT = cv2.FONT_HERSHEY_SIMPLEX
 # camera_serial = "243522070364"
 # camera_dict = {"bird-eye":"243522070364"}
 
-camera_name = 'wrist'
-camera_serial = '244222071045'
-camera_dict = {"wrist":"244222071045"}
-
+# camera_name = 'wrist'
+# camera_serial = '244222071045'
+# camera_dict = {"wrist":"244222071045"}
+camera_dict = {
+    "bird-eye": "243522070364",
+    "wrist": "244222071045",
+    "wrist_2": "243522070385"
+}
 
 class ArucoDetector:
     def __init__(self,
@@ -20,6 +25,8 @@ class ArucoDetector:
                  marker_size,
                  marker_dict,
                  marker_id,
+                 camera_dict,
+                 camera_name,
                  visualize=True):
         self.cam = cam
         self.marker_size = marker_size
@@ -95,7 +102,7 @@ class ArucoDetector:
             rgb = cv2.UMat.get(rgb) # from u mat to numpy array
             print("Press any key to continue after checking the image")
             cv2.imshow("current image", rgb)
-            cv2.waitKey()
+            cv2.waitKey(0)
 
         r = R.from_rotvec(rvec.reshape(3))
         T_cam_marker = np.eye(4)
@@ -104,22 +111,40 @@ class ArucoDetector:
         return T_cam_marker
     
 if __name__ == "__main__":
-    cameras = {camera_name:camera_serial}
+    # cameras = {camera_name:camera_serial}
+    cameras = {
+    "bird-eye": "243522070364",
+    "wrist": "244222071045",
+    "wrist_2": "243522070385"
+    }
     camera_set = default_realsense(cameras)
     camera_set.start()
     print(camera_set.camera_names)
     print(camera_set.get_depth_shape())
-    camera_set.wait_for_frames()
-    marker_detector = ArucoDetector(cam=camera_set, marker_size=0.14, marker_dict="aruco.DICT_4X4_250", marker_id=1)
-    camera_set.stop()
+
     while True:
-        # store the pose in a file if it is not None
-        pose = marker_detector.estimate_pose()
-        print(pose)
-        print(np.linalg.inv(pose))
-        if pose is not None:
-            file = open(f"marker_pose_{camera_name}.txt", "w")
-            file.write(str(pose))
-            file.close()
-            print(f"pose written to file marker_pose_{camera_name}.txt")
+        for i,camera_name in enumerate(cameras.keys()):
+          # store the pose in a file if it is not None
+            camera_set.wait_for_frames()
+            marker_detector = ArucoDetector(cam=camera_set, marker_size=0.14, marker_dict="aruco.DICT_4X4_250", marker_id=1,
+                                            camera_dict=camera_dict, camera_name=camera_name, visualize=True)
+            pose = marker_detector.estimate_pose()
+            print(pose,f'pose of {camera_name}')
+            print(np.linalg.inv(pose),f'inverse pose of {camera_name}')
+            if pose is not None:
+                file = open(f"marker_pose_{camera_name}_{i}.txt", "w")
+                file.write(str(pose))
+                file.close()
+                print(f"pose written to file marker_pose_{camera_name}_{i}.txt")
+        key = cv2.waitKey(1)
+        if key == ord('q'):
+            camera_set.stop()
             break
+    # camera_set.stop()
+
+        # if pose is not None:
+        #     file = open(f"marker_pose_{camera_name}.txt", "w")
+        #     file.write(str(pose))
+        #     file.close()
+        #     print(f"pose written to file marker_pose_{camera_name}.txt")
+        #     break

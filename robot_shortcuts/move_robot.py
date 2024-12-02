@@ -30,8 +30,9 @@ def main():
         print(robot.get_cartesian_position(),"before moving")
         # define a rotation matrix with an inverted y and z axes
         rotation_matrix = np.array([[1, 0, 0], [0, -1, 0], [0, 0, -1]]) #absolute rotation matrix
-        translation = np.array([0, -0.05, 0]) # in ee frame
+        translation = np.array([0, 0.03, 0]) # in ee frame
         intended_pose = robot.get_cartesian_position() * rcsss.common.Pose(translation=translation)
+        print(intended_pose,"intended pose")
         intended_pose = rcsss.common.Pose(translation=intended_pose.translation(), rotation=rotation_matrix)
         robot.set_cartesian_position(
             intended_pose
