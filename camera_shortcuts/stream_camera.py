@@ -8,16 +8,6 @@ logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
 logger.addHandler(logging.StreamHandler())
 
-
-# retrieve hardware cameraset and work with them
-# camera_name="bird-eye"
-# camera_name="wrist"
-# # camera_name="wrist_2"
-# # camera_serial="243522070364"
-# camera_serial="244222071045"
-# camera_serial="243522070385"
-
-# cameras = {camera_name:camera_serial}
 all_cameras = {
     "bird-eye": "243522070364",
     "wrist": "244222071045",

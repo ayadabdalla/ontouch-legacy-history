@@ -24,28 +24,27 @@ def main():
         ik = rcsss.common.IK(urdf_path)
         robot = rcsss.hw.FR3(ROBOT_IP, ik)
         robot_cfg = FR3Config()
-        robot_cfg.tcp_offset = rcsss.common.Pose(rcsss.common.FrankaHandTCPOffset())
+        
+        robot_cfg.tcp_offset = rcsss.common.Pose(rcsss.common.FrankaHandTCPOffset()) * rcsss.common.Pose(translation=[0, 0, 0.021])
+        print(rcsss.common.Pose(rcsss.common.FrankaHandTCPOffset()),"before adding tcp offset")
+        print(rcsss.common.Pose(rcsss.common.FrankaHandTCPOffset()) * rcsss.common.Pose(translation=[0, 0, 0.021]),"after adding tcp offset")
+        sys.exit()
         # robot_cfg.controller = IKController.robotics_library
         robot.set_parameters(robot_cfg)
         print(robot.get_cartesian_position(),"before moving")
+
         # define a rotation matrix with an inverted y and z axes
-        rotation_matrix = np.array([[1, 0, 0], [0, -1, 0], [0, 0, -1]]) #absolute rotation matrix
-        translation = np.array([0, 0.03, 0]) # in ee frame
-        intended_pose = robot.get_cartesian_position() * rcsss.common.Pose(translation=translation)
-        print(intended_pose,"intended pose")
-        intended_pose = rcsss.common.Pose(translation=intended_pose.translation(), rotation=rotation_matrix)
+        rotation_matrix = np.array([[1, 0, 0], [0, -1, 0], [0, 0, -1]]) #absolute rotation matrix for robot ee looking down, camera forward
+        
+        translation = np.array([0, 0, 0]) # in ee frame, +z down, +x forward, +y right, relative translation to current pose if needed
+        intended_pose = robot.get_cartesian_position() * rcsss.common.Pose(translation=translation)  
+
+        absolute_z = 0.06 #cm
+        intended_pose = rcsss.common.Pose(translation=[intended_pose.translation()[0],intended_pose.translation()[1],absolute_z], rotation=rotation_matrix)
         robot.set_cartesian_position(
             intended_pose
         )
         print(robot.get_cartesian_position(),"after moving")
-        # rotation_matrix = np.array([[1, 0, 0], [0, -1, 0], [0, 0, -1]]) #absolute rotation matrix
-        # translation = np.array([0.05, 0, 0]) # in ee frame
-        # intended_pose = robot.get_cartesian_position() * rcsss.common.Pose(translation=translation)
-        # intended_pose = rcsss.common.Pose(translation=intended_pose.translation(), rotation=rotation_matrix)
-        # robot.set_cartesian_position(
-        #     intended_pose
-        # )
-        # print(robot.get_cartesian_position(),"after moving")
 
 if __name__ == "__main__":
     main()
