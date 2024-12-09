@@ -3,6 +3,7 @@
 # type python -m rcsss fr3 info 192.168.101.1 >/<this_dir>/robot_pose.txt in the terminal
 
 import os
+import sys
 from time import sleep
 import numpy as np
 from rcsss.envs.base import RobotInstance
@@ -16,10 +17,17 @@ ROBOT_INSTANCE = RobotInstance.HARDWARE
 URDF_PATH = None
 # camera_name="bird-eye"
 camera_name = "wrist"
+WORLD_to_ROBOT = [0.59, -0.01, 0] # Marker in the table center is world frame
+WORLD_to_ROBOT_ROTATION = np.eye(3)
+WORLD_to_ROBOT_TRANSFORMATION = rt2hom(WORLD_to_ROBOT_ROTATION, WORLD_to_ROBOT)
+print(WORLD_to_ROBOT_TRANSFORMATION,"world to robot transformation")
 
 # Create a logger
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
+# activate the logger
+logger.addHandler(logging.StreamHandler())
+
 
 # Create a file handler and set the log level
 file_handler = logging.FileHandler("calibration.log")
@@ -51,29 +59,14 @@ def parse_marker_to_camera(input_str):
     return np.array(matrix)
 
 
-def compute_fixed_extrinsics(camera_name):
-    """robot frame is world frame,
-    robot pose is when the ee is at the aruco marker origin,
-      looking down, seen in the camera"""
+def compute_fixed_extrinsics(camera_name, i=0):
     # get directory of the current file
     camera_name = camera_name.split("_")[0]
     dir = os.path.dirname(os.path.abspath(__file__))
-    pose_txt = open(f"{dir}/robot_pose_{camera_name}.txt", "r").read()
-    marker_txt = open(f"{dir}/marker_pose_{camera_name}.txt", "r").read()
-    ee_to_robot = parse_pose_from_fci_info(pose_txt)
+    marker_txt = open(f"{dir}/marker_pose_{camera_name}_{i}.txt", "r").read()
     marker_to_camera = parse_marker_to_camera(marker_txt)
-    #### manual ###
-    ee_to_marker = marker_to_ee = np.eye(4)
-    marker_to_ee[2, 2] = -marker_to_ee[2, 2]  # invert the z-axis
-    marker_to_ee[1, 1] = -marker_to_ee[
-        1, 1
-    ]  # invert the y-axis, depends on the robot orientation around z-axis
-    ########
-    marker_to_robot = ee_to_robot @ marker_to_ee
     camera_to_marker = np.linalg.inv(marker_to_camera)
-    camera_to_world = camera_to_robot = marker_to_robot @ camera_to_marker
-    return np.linalg.inv(camera_to_world)
-
+    return np.linalg.inv(camera_to_marker)
 
 def compute_wrist_camera_extrinsics(camera_name):
     dir = os.path.dirname(os.path.abspath(__file__))
@@ -98,5 +91,6 @@ def compute_wrist_camera_extrinsics(camera_name):
 
 # Get the 4x4 matrix
 if __name__ == "__main__":
-    camera_to_ee = compute_wrist_camera_extrinsics("wrist")
-    logger.debug("camera to ee: %s", camera_to_ee)
+    # camera_to_ee = compute_wrist_camera_extrinsics("wrist")
+    world_to_camera = compute_fixed_extrinsics("bird-eye")
+    logger.debug("world to camera: %s", world_to_camera)

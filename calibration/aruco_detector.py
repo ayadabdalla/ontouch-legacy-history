@@ -106,28 +106,29 @@ if __name__ == "__main__":
     # cameras = {camera_name:camera_serial}
     camera_dict = {
     "bird-eye": "243522070364",
-    "wrist": "244222071045",
+    "wrist_1": "244222071045",
     "wrist_2": "243522070385"
     }
+    camera_dict = {"wrist_1": "244222071045"}
     camera_set = default_realsense(camera_dict)
     camera_set.start()
     print(camera_set.camera_names)
     print(camera_set.get_depth_shape())
 
-    while True:
+    for j in range(10): # loop through the cameras 10 times
         # loop through all the cameras
         for i,camera_name in enumerate(camera_dict.keys()):
             camera_set.wait_for_frames() # wait for frames to be available
             marker_detector = ArucoDetector(cam=camera_set, marker_size=0.14, marker_dict="aruco.DICT_4X4_250", marker_id=1,
                                             camera_dict=camera_dict, camera_name=camera_name, visualize=True) # create an instance of the aruco detector
             pose = marker_detector.estimate_pose() # estimate pose of the marker
-            logger.info(f'pose of {camera_name} is {pose}')
-            logger.info(f'inverse pose of {camera_name} is {np.linalg.inv(pose)}')
             if pose is not None:
-                file = open(f"marker_pose_{camera_name}_{i}.txt", "w")
+                logger.info(f'pose of {camera_name} is {pose}')
+                logger.info(f'inverse pose of {camera_name} is {np.linalg.inv(pose)}')
+                file = open(f"marker_pose_{camera_name}_{j}.txt", "w")
                 file.write(str(pose))
                 file.close()
-                print(f"pose written to file marker_pose_{camera_name}_{i}.txt")
+                print(f"pose written to file marker_pose_{camera_name}_{j}.txt")
         key = cv2.waitKey(1)
         if key == ord('q'): # press q to exit
             camera_set.stop()
