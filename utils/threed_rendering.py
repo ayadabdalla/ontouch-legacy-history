@@ -1,3 +1,4 @@
+import sys
 import cv2
 import numpy as np
 import open3d as o3d
@@ -139,9 +140,10 @@ def reconstruct_3d_hardware(
         assert (
             len(cameras_dynamic_state)
             == len(cameras)
-            == len(dynamic_poses)
-            == len(robot_to_world_poses)
-        ), "Assertion failed: Lengths of cameras_dynamic_state, cameras, dynamic_poses, and robot_to_world_poses do not match."
+        ), "Assertion failed: Lengths of cameras_dynamic_state, cameras do not match."
+        assert (
+            len(dynamic_poses) == len(robot_to_world_poses)
+        ), "Assertion failed: Lengths of dynamic_poses and robot_to_world_poses do not match."
     except AssertionError as e:
             logger.error(f"Assertion failed: {e}\n"
                          f"Length of cameras_dynamic_state: {len(cameras_dynamic_state)}\n"
@@ -149,12 +151,15 @@ def reconstruct_3d_hardware(
                          f"Length of dynamic_poses: {len(dynamic_poses)}\n"
                          f"Length of robot_to_world_poses: {len(robot_to_world_poses)}")
             raise
+    camera_set.start()
+    camera_set.wait_for_frames()
     frameset = camera_set.get_latest_frames()
-    intrisics_matrices = camera_set.get_device_intrinsics(cameras)
+    intrisics_matrices = camera_set.get_device_intrinsics(cameras)[0]
     resolutions = camera_set.get_device_resolutions(cameras)
     # Initialize point cloud
     pcd = o3d.geometry.PointCloud()
-    for _,(camera_name,camera_info) in enumerate(cameras.items()):
+    count_wrists = 1
+    for i,(camera_name,camera_serial) in enumerate(cameras.items()):
         # Get camera information from the environment
         depth = frameset.frames[camera_name].camera.depth.data
         rgb = frameset.frames[camera_name].camera.color.data
@@ -165,14 +170,19 @@ def reconstruct_3d_hardware(
         # Compute camera matrices
         intrinsic_matrix = intrisics_matrices[camera_name]["depth"]
         resolution = resolutions[camera_name]["depth"]
-        dynamic_camera = camera_info[0]
+        dynamic_camera = cameras_dynamic_state[i]
+        print(f"dynamic_camera: {dynamic_camera}")
+        print(f"camera_name: {camera_name}")
         if dynamic_camera:
-            camera_to_ee = compute_wrist_camera_extrinsics(camera_name)
+            camera_to_ee = compute_wrist_camera_extrinsics(camera_name,wrist_id=count_wrists)
+            print(f"camera_to_ee: {camera_to_ee}", camera_name)
+            sys.exit()
             ee_to_robot = dynamic_poses.popleft()
             robot_to_world = robot_to_world_poses.popleft()
             extrinsic_matrix = np.linalg.inv(
                 robot_to_world @ ee_to_robot @ camera_to_ee
             )  # camera to world transformation
+            count_wrists += 1
         else:
             extrinsic_matrix = compute_fixed_extrinsics(camera_name) # depends on robot pose measurement to aruco marker recordings
         # Perform 3D reconstruction

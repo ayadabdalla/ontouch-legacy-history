@@ -1,10 +1,13 @@
+from collections import deque
 import logging
 import traceback
 
 import cv2
 import numpy as np
 import open3d as o3d
-from utils.threed_rendering import point_cloud_info, reconstruct_3d_from_observation
+import rcsss
+from rcsss._core.hw import FR3Config
+from utils.threed_rendering import point_cloud_info, reconstruct_3d_from_observation, reconstruct_3d_hardware
 from rcsss.control.fr3_desk import FCI, Desk, DummyResourceManager
 from rcsss.control.utils import load_creds_fr3_desk
 from rcsss.envs.base import ControlMode, RobotInstance
@@ -14,10 +17,11 @@ from rcsss.envs.factories import (
     default_fr3_sim_gripper_cfg,
     default_fr3_sim_robot_cfg,
     default_mujoco_cameraset_cfg,
+    default_realsense,
     fr3_hw_env,
     fr3_sim_env,
+    get_urdf_path,
 )
-
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -87,9 +91,9 @@ def main():
     depth = obs["frames"]["wrist_1"]["depth"]
     rgb = obs["frames"]["wrist_1"]["rgb"]
     # show rgb and depth images
-    # cv2.imshow("rgb", rgb)
-    # cv2.imshow("depth", depth)
-    # cv2.waitKey()
+    cv2.imshow("rgb", rgb)
+    cv2.imshow("depth", depth)
+    cv2.waitKey()
     pcd = reconstruct_3d_from_observation(obs, env_rel, camera_names, logger, display=True)
 
 

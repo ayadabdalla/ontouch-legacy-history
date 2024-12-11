@@ -9,10 +9,11 @@ from rcsss.envs.base import RobotInstance
 from rcsss.envs.factories import (
     get_urdf_path,
 )
+
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
-ROBOT_IP = "192.168.101.1"
+ROBOT_IP = "192.168.102.1"
 ROBOT_INSTANCE = RobotInstance.HARDWARE
 URDF_PATH = None
 
@@ -33,7 +34,6 @@ def main():
         robot.set_parameters(robot_cfg)
         robot.get_state()
         print(robot.get_cartesian_position(),"before moving")
-
         # define a rotation matrix with an inverted y and z axes
         rotation_matrix = np.array([[1, 0, 0], [0, -1, 0], [0, 0, -1]]) #absolute rotation matrix for robot ee looking down, camera forward
         # define a rotation matrix for a 45 degree rotation around the z axis
@@ -43,7 +43,6 @@ def main():
         rotation_matrix_45_x_cclock_wise = np.array([[1, 0, 0], [0, 0.707, -0.707], [0, 0.707, 0.707]])
         # rotation_matrix = rotation_matrix_45_y_clock_wise @ rotation_matrix_45_x_cclock_wise @ rotation_matrix
         rotation_matrix = rotation_matrix
-        print(rotation_matrix)
         # rotation_matrix = rotation_matrix
 
         # translation = np.array([0, 0, 0]) # in ee frame, +z down, +x forward, +y right, relative translation to current pose if needed
@@ -51,11 +50,10 @@ def main():
         intended_pose = robot.get_cartesian_position() 
 
 
-        absolute_z = 0.3 #cm
+        absolute_z = 0.02 #cm
         # ik.ik(translation, rotation_matrix, absolute_z)
-
         # sys.exit()
-        intended_pose = rcsss.common.Pose(translation=[0.5,-0.01,absolute_z], rotation=rotation_matrix)
+        intended_pose = rcsss.common.Pose(translation=[0.615,-0.01,absolute_z], rotation=rotation_matrix)
         print(intended_pose,"after moving")
         robot.set_cartesian_position(
             intended_pose

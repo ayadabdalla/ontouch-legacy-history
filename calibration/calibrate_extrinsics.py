@@ -17,10 +17,14 @@ ROBOT_INSTANCE = RobotInstance.HARDWARE
 URDF_PATH = None
 # camera_name="bird-eye"
 camera_name = "wrist"
-WORLD_to_ROBOT = [0.59, -0.01, 0] # Marker in the table center is world frame
-WORLD_to_ROBOT_ROTATION = np.eye(3)
-WORLD_to_ROBOT_TRANSFORMATION = rt2hom(WORLD_to_ROBOT_ROTATION, WORLD_to_ROBOT)
-print(WORLD_to_ROBOT_TRANSFORMATION,"world to robot transformation")
+WORLD_to_ROBOTONE = [0.59, -0.01, 0] # Marker in the table center is world frame
+WORLD_to_ROBOTONE_ROTATION = np.eye(3)
+WORLD_to_ROBOTTWO = [0.615, 0.01, 0] # Marker in the table center is world frame
+WORLD_to_ROBOTTWO_ROTATION = np.eye(3)
+WORLD_to_ROBOTTWO_ROTATION[1, 1] = -1  # Invert the y-axis
+WORLD_to_ROBOTTWO_ROTATION[0, 0] = -1  # Invert the y-axis
+WORLD_to_ROBOTTWO_TRANSFORMATION = rt2hom(WORLD_to_ROBOTTWO_ROTATION, WORLD_to_ROBOTTWO)
+WORLD_to_ROBOTONE_TRANSFORMATION = rt2hom(WORLD_to_ROBOTONE_ROTATION, WORLD_to_ROBOTONE)
 
 # Create a logger
 logger = logging.getLogger(__name__)
@@ -62,35 +66,34 @@ def parse_marker_to_camera(input_str):
 def compute_fixed_extrinsics(camera_name, i=0):
     # get directory of the current file
     camera_name = camera_name.split("_")[0]
-    dir = os.path.dirname(os.path.abspath(__file__))
-    marker_txt = open(f"{dir}/marker_pose_{camera_name}_{i}.txt", "r").read()
+    repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    marker_txt = open(f"{repo_dir}/calibration/marker_pose_{camera_name}_{i}.txt", "r").read()
     marker_to_camera = parse_marker_to_camera(marker_txt)
     camera_to_marker = np.linalg.inv(marker_to_camera)
     return np.linalg.inv(camera_to_marker)
 
-def compute_wrist_camera_extrinsics(camera_name):
-    dir = os.path.dirname(os.path.abspath(__file__))
-    camera_name = camera_name.split("_")[
-        0
-    ]  # remove any underscore and the following characters in the camera name
-    marker_txt = open(f"{dir}/marker_pose_{camera_name}.txt", "r").read()
-    robot_pose_txt = open(f"{dir}/robot_pose_{camera_name}.txt", "r").read()
-    ee_to_robot = parse_pose_from_fci_info(robot_pose_txt)
-    marker_to_ee_translation = np.array([0, 0, (ee_to_robot[2, 3])])
-    logger.debug("marker to ee translation: %s", marker_to_ee_translation)
-    ee_to_marker_rotation = marker_to_ee_rotation = ee_to_robot[:3, :3]
-    marker_to_ee = rt2hom(marker_to_ee_rotation, marker_to_ee_translation)
+def compute_wrist_camera_extrinsics(camera_name, i=0, wrist_id=1):
+    repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    camera_name = camera_name.split("_", 1)[0]  # remove any underscore and the following characters in the camera name
+    marker_txt = open(f"{repo_dir}/calibration/marker_pose_{camera_name}_{i}.txt", "r").read()
+    robot_pose_txt = open(f"{repo_dir}/calibration/robot_pose_{camera_name}_{i}.txt", "r").read()
     marker_to_camera = parse_marker_to_camera(marker_txt)
     camera_to_marker = np.linalg.inv(marker_to_camera)
-    logger.debug(
-        "determinant of camera to ee rotation: %s", np.linalg.det(camera_to_marker)
-    )  # get determinant of the matrix
-    camera_to_ee = marker_to_ee @ camera_to_marker
+    if wrist_id == 1:
+        marker_to_robot = WORLD_to_ROBOTONE_TRANSFORMATION
+    else:
+        marker_to_robot = WORLD_to_ROBOTTWO_TRANSFORMATION
+    ee_to_robot = parse_pose_from_fci_info(robot_pose_txt)
+    robot_to_ee = np.linalg.inv(ee_to_robot)
+    camera_to_ee = robot_to_ee @ marker_to_robot @ camera_to_marker
     return camera_to_ee
-
 
 # Get the 4x4 matrix
 if __name__ == "__main__":
     # camera_to_ee = compute_wrist_camera_extrinsics("wrist")
     world_to_camera = compute_fixed_extrinsics("bird-eye")
-    logger.debug("world to camera: %s", world_to_camera)
+    wcamera_to_ee_two = compute_wrist_camera_extrinsics("wrist-two", wrist_id=2)
+    wcamera_to_ee = compute_wrist_camera_extrinsics("wrist-one")
+    logger.debug("world to camera bird-eye: %s", world_to_camera)
+    logger.debug("wrist camera to ee: %s", wcamera_to_ee)
+    logger.debug("wrist camera to ee two: %s", wcamera_to_ee_two)

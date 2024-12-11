@@ -1,3 +1,4 @@
+import sys
 import time
 import numpy as np
 import cv2
@@ -5,8 +6,10 @@ import cv2.aruco as aruco
 from scipy.spatial.transform import Rotation as R
 from rcsss.envs.factories import default_realsense
 
+ROBOT_POSE =
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 import logging
+import os
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
 logger.addHandler(logging.StreamHandler())
@@ -23,7 +26,8 @@ class ArucoDetector:
         self.cam = cam
         self.marker_size = marker_size
         self.visualize = visualize
-        self.camera_matrix = self.cam.get_device_intrinsics(camera_dict)[camera_name]['color']
+        self.camera_matrix = self.cam.get_device_intrinsics(camera_dict)[0][camera_name]['color']
+        self.dist_coeffs = self.cam.get_device_intrinsics(camera_dict)[1][camera_name]['color']
         self.marker_dict = eval(marker_dict) if isinstance(marker_dict, str) else marker_dict
         self.marker_id = marker_id
 
@@ -63,7 +67,7 @@ class ArucoDetector:
         corners = detected_markers[marker_id]
         # estimate pose of each marker and return the values
         # dummy dist_coeffs
-        dist_coeffs = np.zeros((4, 1))
+        dist_coeffs = self.dist_coeffs
         objPoints = np.zeros((4, 1, 3), dtype=np.float32)
         objPoints[0] = [-self.marker_size/2, self.marker_size/2, 0]
         objPoints[1] = [self.marker_size/2, self.marker_size/2, 0]
@@ -92,9 +96,13 @@ class ArucoDetector:
             cv2.putText(rgb, f"Id: {marker_id}" , (0, 64), FONT, 1, (0, 255, 0), 2, cv2.LINE_AA)
             print(f"marker detected with marker_id {marker_id}")
             rgb = cv2.UMat.get(rgb) # from u mat to numpy array
-            print("Press any key to continue after checking the image")
+            print("Press any key but q to continue after checking the image, q then ctrl+c to exit")
             cv2.imshow("current image", rgb)
-            cv2.waitKey(0)
+            if cv2.waitKey(0) == ord('q'):
+                cv2.destroyAllWindows()
+                sys.exit()
+            else:
+                pass
 
         r = R.from_rotvec(rvec.reshape(3))
         T_cam_marker = np.eye(4)
@@ -106,10 +114,9 @@ if __name__ == "__main__":
     # cameras = {camera_name:camera_serial}
     camera_dict = {
     "bird-eye": "243522070364",
-    "wrist_1": "244222071045",
-    "wrist_2": "243522070385"
+    "wrist-one": "244222071045",
+    "wrist-two": "243522070385"
     }
-    camera_dict = {"wrist_1": "244222071045"}
     camera_set = default_realsense(camera_dict)
     camera_set.start()
     print(camera_set.camera_names)
@@ -119,17 +126,19 @@ if __name__ == "__main__":
         # loop through all the cameras
         for i,camera_name in enumerate(camera_dict.keys()):
             camera_set.wait_for_frames() # wait for frames to be available
-            marker_detector = ArucoDetector(cam=camera_set, marker_size=0.14, marker_dict="aruco.DICT_4X4_250", marker_id=1,
+            marker_detector = ArucoDetector(cam=camera_set, marker_size=0.19, marker_dict="aruco.DICT_4X4_250", marker_id=1,
                                             camera_dict=camera_dict, camera_name=camera_name, visualize=True) # create an instance of the aruco detector
             pose = marker_detector.estimate_pose() # estimate pose of the marker
             if pose is not None:
                 logger.info(f'pose of {camera_name} is {pose}')
                 logger.info(f'inverse pose of {camera_name} is {np.linalg.inv(pose)}')
-                file = open(f"marker_pose_{camera_name}_{j}.txt", "w")
+                repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+                file = open(f"{repo_dir}/calibration/marker_pose_{camera_name}_{j}.txt", "w")
                 file.write(str(pose))
                 file.close()
-                print(f"pose written to file marker_pose_{camera_name}_{j}.txt")
-        key = cv2.waitKey(1)
-        if key == ord('q'): # press q to exit
+        print("Press any key but q to continue to the next camera")
+        if cv2.waitKey(0) == ord('q'): # press q to exit
             camera_set.stop()
             break
+        else:
+            continue

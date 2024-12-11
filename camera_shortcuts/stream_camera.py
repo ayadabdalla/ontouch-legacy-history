@@ -1,3 +1,4 @@
+# double click ctrl+c to stop the camera streaming
 import logging
 import cv2
 from rcsss.envs.factories import (
@@ -35,5 +36,3 @@ while True:
             cv2.imshow("color", color)
             if cv2.waitKey(1) != -1:
                 break
-    if cv2.waitKey(1) & 0xFF == ord('q'):
-        break
