@@ -6,7 +6,6 @@ import cv2.aruco as aruco
 from scipy.spatial.transform import Rotation as R
 from rcsss.envs.factories import default_realsense
 
-ROBOT_POSE =
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 import logging
 import os
@@ -66,7 +65,6 @@ class ArucoDetector:
 
         corners = detected_markers[marker_id]
         # estimate pose of each marker and return the values
-        # dummy dist_coeffs
         dist_coeffs = self.dist_coeffs
         objPoints = np.zeros((4, 1, 3), dtype=np.float32)
         objPoints[0] = [-self.marker_size/2, self.marker_size/2, 0]
@@ -126,7 +124,7 @@ if __name__ == "__main__":
         # loop through all the cameras
         for i,camera_name in enumerate(camera_dict.keys()):
             camera_set.wait_for_frames() # wait for frames to be available
-            marker_detector = ArucoDetector(cam=camera_set, marker_size=0.19, marker_dict="aruco.DICT_4X4_250", marker_id=1,
+            marker_detector = ArucoDetector(cam=camera_set, marker_size=0.135, marker_dict="aruco.DICT_4X4_250", marker_id=1,
                                             camera_dict=camera_dict, camera_name=camera_name, visualize=True) # create an instance of the aruco detector
             pose = marker_detector.estimate_pose() # estimate pose of the marker
             if pose is not None:

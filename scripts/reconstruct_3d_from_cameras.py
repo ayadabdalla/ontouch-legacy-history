@@ -7,7 +7,7 @@ from rcsss.control.fr3_desk import FCI, Desk
 from rcsss.control.utils import load_creds_fr3_desk
 from rcsss.envs.factories import default_realsense, get_urdf_path
 from utils.threed_rendering import reconstruct_3d_hardware
-from calibration.calibrate_extrinsics import WORLD_to_ROBOTONE_TRANSFORMATION, WORLD_to_ROBOTTWO_TRANSFORMATION
+from calibration.test_calibration_tools import WORLD_to_ROBOTONE_TRANSFORMATION, WORLD_to_ROBOTTWO_TRANSFORMATION
 
 
 logger = logging.getLogger(__name__)

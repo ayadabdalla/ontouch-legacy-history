@@ -13,16 +13,16 @@ from rcsss.envs.factories import (
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
-ROBOT_IP = "192.168.102.1"
+ROBOT_IP = "192.168.101.1"
 ROBOT_INSTANCE = RobotInstance.HARDWARE
 URDF_PATH = None
-
 def main():
 
     user, pw = load_creds_fr3_desk()
     resource_manger = FCI(Desk(ROBOT_IP, user, pw), unlock=True, lock_when_done=False)
     with resource_manger:
         urdf_path = get_urdf_path(URDF_PATH, allow_none_if_not_found=False) #get urdf from site packages if not provided
+        print(urdf_path)
         ik = rcsss.common.IK(urdf_path)
         robot = rcsss.hw.FR3(ROBOT_IP, ik)
         robot_cfg = FR3Config()
@@ -30,7 +30,7 @@ def main():
         robot_cfg.tcp_offset = rcsss.common.Pose(rcsss.common.FrankaHandTCPOffset()) * rcsss.common.Pose(translation=[0, 0, 0.068])
         # robot_cfg.tcp_offset = rcsss.common.Pose(rcsss.common.FrankaHandTCPOffset())
         # print(robot_cfg.tcp_offset)
-        robot_cfg.controller = IKController.robotics_library
+        # robot_cfg.controller = IKController.robotics_library
         robot.set_parameters(robot_cfg)
         robot.get_state()
         print(robot.get_cartesian_position(),"before moving")
@@ -50,7 +50,7 @@ def main():
         intended_pose = robot.get_cartesian_position() 
 
 
-        absolute_z = 0.02 #cm
+        absolute_z = 0.2 #cm
         # ik.ik(translation, rotation_matrix, absolute_z)
         # sys.exit()
         intended_pose = rcsss.common.Pose(translation=[0.615,-0.01,absolute_z], rotation=rotation_matrix)

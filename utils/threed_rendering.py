@@ -2,7 +2,7 @@ import sys
 import cv2
 import numpy as np
 import open3d as o3d
-from calibration.calibrate_extrinsics import (
+from calibration.test_calibration_tools import (
     compute_fixed_extrinsics,
     compute_wrist_camera_extrinsics,
 )

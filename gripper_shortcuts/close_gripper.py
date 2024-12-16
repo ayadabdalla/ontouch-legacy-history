@@ -2,7 +2,7 @@ import rcsss
 from rcsss.control.fr3_desk import FCI, Desk
 from rcsss.control.utils import load_creds_fr3_desk
 
-ROBOT_IP = "192.168.102.1"
+ROBOT_IP = "192.168.101.1"
 user, pw = load_creds_fr3_desk()
 resource_manger = FCI(Desk(ROBOT_IP, user, pw), unlock=True, lock_when_done=False)
 with resource_manger:

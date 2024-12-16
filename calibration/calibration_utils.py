@@ -1,11 +1,17 @@
+import sys
 import numpy as np
 from scipy.spatial.transform import Rotation as R
 import time
+
 # from rcsss.control.utils import load_creds_fr3_desk
-from calibration.calibrate_extrinsics import (
-    WORLD_to_ROBOTONE_TRANSFORMATION,
-    WORLD_to_ROBOTTWO_TRANSFORMATION,
-)
+from utils.transformations import rt2hom
+
+# Constants
+WORLD_to_ROBOTONE = rt2hom(np.eye(3), [0.59, -0.01, 0])
+WORLD_to_ROBOTTWO = rt2hom(np.diag([-1, -1, 1]), [0.615, 0.01, 0])
+FIXED_ROBOT_ORN = [0, np.pi, 0]
+ROBOT_IP = "192.168.101.1"
+URDF_PATH = None
 
 
 def np_quat_to_scipy_quat(quat):
@@ -19,10 +25,6 @@ def eulertoquat(xyz):
     # Convert to quaternions
     rot_quat = rot.as_quat()
     return rot_quat
-
-
-WORLD_IN_ROBOT = np.array(WORLD_to_ROBOTONE_TRANSFORMATION)
-FIXED_ROBOT_ORN = [0, np.pi, 0]
 
 
 def inverse_transform(tf):
@@ -52,9 +54,6 @@ def pos_orn_to_matrix(pos, orn):
     return mat
 
 
-ROBOT_IP = "192.168.101.1"
-URDF_PATH = None
-
 def generate_step_orientation(roll, tilt_angle, step):
     ORN_array = []
     yaw = 0
@@ -78,14 +77,14 @@ def generate_step_orientation(roll, tilt_angle, step):
         yaw -= step
         pitch -= step
 
-    # yaw = -tilt_angle
-    # pitch = 0 + np.pi
-    # while yaw <= 0 and pitch - np.pi >= -tilt_angle:
-    #     ORN_array.append([yaw / 3, pitch, 0])
-    #     yaw += step
-    #     pitch -= step
+    yaw = -tilt_angle
+    pitch = 0 + np.pi
+    while yaw <= 0 and pitch - np.pi >= -tilt_angle:
+        ORN_array.append([yaw / 3, pitch, 0])
+        yaw += step
+        pitch -= step
 
-    return ORN_array
+    return np.array(ORN_array, dtype=np.float64)
 
 
 def generate_step_pos(
@@ -151,17 +150,14 @@ def generate_step_pos(
             ]
         )
         pos_angle += pos_angular_step
-    return pos_array
+    return np.array(pos_array, dtype=np.float64)
 
 
 def wait_until_stable_joint_velocities(robot):
     # wait for joint velocity to be very close to 0
-    print(robot.get_state())
     while True:
-        # if np.all(np.abs(robot.get_state()["joint_velocities"]) < 1e-3):
-        #     break
-        if robot.get_state().is_arrived():
+        if np.all(np.abs(robot.get_joint_velocity()) < 1e-2):
             break
         time.sleep(0.1)
         print("waiting for robot to stop moving")
-        # print(robot.get_state()["joint_velocities"])
+        print(robot.get_joint_velocity())
