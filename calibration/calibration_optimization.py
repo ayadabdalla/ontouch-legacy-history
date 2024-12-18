@@ -1,22 +1,19 @@
 # Import standard libraries
-import time
-import numpy as np
 import sys
-
-from rcsss._core.common import RPY
+import time
+import cv2
+import numpy as np
 
 # Import repo modules
-from calibration.calibration_utils import (
+from utils.robot import (
     FIXED_ROBOT_ORN,
     ROBOT_IP,
     WORLD_to_ROBOTONE,
-    eulertoquat,
     generate_step_orientation,
     generate_step_pos,
-    inverse_transform,
-    pos_orn_to_matrix,
     wait_until_stable_joint_velocities,
 )
+from utils.transformations import eulertoquat
 
 # Import rcsss modules
 import rcsss
@@ -26,7 +23,7 @@ from rcsss.control.utils import load_creds_fr3_desk
 from rcsss.envs.factories import default_realsense, get_urdf_path
 
 # constants
-POSE_IN_WORLD = [0, 0, 0.2, 1]
+POSE_IN_WORLD = [0, 0, 0.3, 1]
 user, pw = load_creds_fr3_desk()
 
 if __name__ == "__main__":
@@ -51,9 +48,9 @@ if __name__ == "__main__":
         all_cameras = {
             "wrist-one": "244222071045",
         }
-        # camera_set = default_realsense(all_cameras)
-        # camera_set.start()
-        # camera_set.wait_for_frames()
+        camera_set = default_realsense(all_cameras)
+        camera_set.start()
+        camera_set.wait_for_frames()
 
         # get initial robot pose
         start_pos = robot.get_cartesian_position().pose_matrix()[:3, 3]
@@ -64,36 +61,61 @@ if __name__ == "__main__":
         i = 0
         transforms = []
         if not single:
-            orns = generate_step_orientation(roll=np.pi, tilt_angle=np.pi / 4, step=0.02)
+            orns = generate_step_orientation(roll=np.pi, tilt_angle=np.pi / 4, angular_step=0.005)
             poses = generate_step_pos(
                 POSE_IN_WORLD,
-                r=0.05,
+                r=0.08,
                 pos_initial_angle=0,
-                orientation_steps=len(orns),
-                pos_angular_step=0.04,
-                pos_translation_step=0.02,
+                steps_nu=len(orns)
             )
             views_in_world = zip(poses, orns)
         else:
-            views_in_world = zip([[0, 0, 0.1, 1]], [FIXED_ROBOT_ORN])
+            views_in_world = zip([[0, 0, 0.2, 1]], [FIXED_ROBOT_ORN])
         for pose_in_world, orn in views_in_world:
             pose_in_robot = WORLD_to_ROBOTONE.dot(pose_in_world)
+            print(f"pose_in_robot: {pose_in_robot}")
+            print(f"orn: {orn}")
             try:
+                print(orn[3])
                 robot.set_cartesian_position(
                     rcsss.common.Pose(
                         translation=pose_in_robot[:3],
-                        quaternion=eulertoquat(orn),
+                        quaternion=eulertoquat(orn[:3]),
                     )
                 )
-                wait_until_stable_joint_velocities(robot)
+                # wait_until_stable_joint_velocities(robot)
                 # sys.exit()
-            # except rcsss.common.LibFrankaException as e:
-            #     print(f"LibFrankaException occurred: {e}")
-            #     print("Attempting to recover...")
-            #     robot.automatic_error_recovery()
             except Exception as e:
                 print(f"An unexpected error occurred: {e}")
                 robot.automatic_error_recovery()
+            if orn[3] == 4:
+                break
+            frameset=camera_set.get_latest_frames()
+            depth = frameset.frames["wrist-one"].camera.depth.data
+            color = frameset.frames["wrist-one"].camera.color.data
+            def mouse_callback(event, x, y, flags, param):
+                # destroy the window color first                    
+                if event == cv2.EVENT_MOUSEMOVE:
+                    depth_value = depth[y, x]
+                    color_copy = color.copy()
+                    cv2.putText(
+                        color_copy,
+                        f"Depth: {depth_value:.2f}",
+                        (x, y),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.5,
+                        (0, 255, 0),
+                        1,
+                        cv2.LINE_AA,
+                    )
+                    cv2.imshow("color", color_copy)
+                    cv2.waitKey(0.1)
+                    cv2.destroyWindow("color")
+            cv2.imshow("depth", depth)
+            cv2.setMouseCallback("depth", mouse_callback)
+            # if cv2.waitKey(1) != -1:
+            #     break
+            cv2.waitKey(0)
     #         if (
     #             np.linalg.norm(
     #                 robot.get_cartesian_position().pose_matrix()[:3, 3] - world_pose_in_robot[:3], 2

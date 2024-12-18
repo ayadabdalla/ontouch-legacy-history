@@ -1,6 +1,6 @@
 import os
 import numpy as np
-from calibration.calibration_utils import compute_fixed_extrinsics, compute_wrist_camera_extrinsics
+from utils.camera import compute_fixed_extrinsics, compute_wrist_camera_extrinsics
 from utils.transformations import rt2hom
 import logging
 

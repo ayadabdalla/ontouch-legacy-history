@@ -6,7 +6,7 @@ from calibration.test_calibration_tools import (
     compute_fixed_extrinsics,
     compute_wrist_camera_extrinsics,
 )
-from utils.camera import compute_camera_matrices, get_camera_resolution
+from utils.sim import compute_camera_matrices, get_camera_resolution
 
 def point_cloud_info(pcd, logger,display=False):
     """Returns segregated arrays for each coordinate across all points in the point cloud."""

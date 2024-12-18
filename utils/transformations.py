@@ -18,12 +18,46 @@ def hom2tq(mat):
     """Convert homogeneous transformation matrix to translation and quaternion."""
     return np.concatenate((mat[:3, 3], mat2quat(mat[:3, :3])))
 
-def get_body_transformation(data, body_id):
-    """Retrieve the transformation matrix for a given body."""
-    body_position = data.xpos[body_id]
-    body_rotation = data.xmat[body_id].reshape(3, 3)
-    return rt2hom(body_rotation, body_position)
-
 def qua2mat(quat):
     """Convert quaternion to rotation matrix."""
     return R.from_quat(quat).as_matrix()
+
+
+def np_quat_to_scipy_quat(quat):
+    """wxyz to xyzw"""
+    return np.array([quat.x, quat.y, quat.z, quat.w])
+
+
+def eulertoquat(xyz):
+    # Create a rotation object from Euler angles specifying axes of rotation
+    rot = R.from_euler("xyz", xyz, degrees=False)
+    # Convert to quaternions
+    rot_quat = rot.as_quat()
+    return rot_quat
+
+
+def inverse_transform(tf):
+    inv = np.eye(4)
+    inv[:3, :3] = tf[:3, :3].T
+    inv[:3, 3] = -inv[:3, :3].dot(tf[:3, 3])
+    return inv
+
+
+def pos_orn_to_matrix(pos, orn):
+    """
+    :param pos: np.array of shape (3,)
+    :param orn: np.array of shape (4,) -> quaternion xyzw
+                np.quaternion -> quaternion wxyz
+                np.array of shape (3,) -> euler angles xyz
+    :return: 4x4 homogeneous transformation
+    """
+    mat = np.eye(4)
+    if isinstance(orn, np.quaternion):
+        orn = np_quat_to_scipy_quat(orn)
+        mat[:3, :3] = R.from_quat(orn).as_matrix()
+    elif len(orn) == 4:
+        mat[:3, :3] = R.from_quat(orn).as_matrix()
+    elif len(orn) == 3:
+        mat[:3, :3] = R.from_euler("xyz", orn).as_matrix()
+    mat[:3, 3] = pos
+    return mat
