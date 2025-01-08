@@ -32,9 +32,8 @@ if __name__ == "__main__":
     resource_manger = FCI(Desk(ROBOT_IP, user, pw), unlock=True, lock_when_done=False)
     with resource_manger:
         urdf_path = get_urdf_path(
-            None, allow_none_if_not_found=False
-        )  # get urdf from site packages if not provided
-        print(urdf_path)
+            urdf_path=None, allow_none_if_not_found=False
+        )  # get urdf from site packages directory if not provided
         ik = rcsss.common.IK(
             urdf_path
         )  # TODO: necessary to imitialize so for data types
@@ -61,12 +60,11 @@ if __name__ == "__main__":
         i = 0
         transforms = []
         if not single:
-            orns = generate_step_orientation(roll=np.pi, tilt_angle=np.pi / 4, angular_step=0.005)
+            orns = generate_step_orientation(
+                roll=np.pi, tilt_angle=np.pi / 4, angular_step=0.005
+            )
             poses = generate_step_pos(
-                POSE_IN_WORLD,
-                r=0.08,
-                pos_initial_angle=0,
-                steps_nu=len(orns)
+                POSE_IN_WORLD, r=0.08, pos_initial_angle=0, steps_nu=len(orns)
             )
             views_in_world = zip(poses, orns)
         else:
@@ -90,11 +88,12 @@ if __name__ == "__main__":
                 robot.automatic_error_recovery()
             if orn[3] == 4:
                 break
-            frameset=camera_set.get_latest_frames()
+            frameset = camera_set.get_latest_frames()
             depth = frameset.frames["wrist-one"].camera.depth.data
             color = frameset.frames["wrist-one"].camera.color.data
+
             def mouse_callback(event, x, y, flags, param):
-                # destroy the window color first                    
+                # destroy the window color first
                 if event == cv2.EVENT_MOUSEMOVE:
                     depth_value = depth[y, x]
                     color_copy = color.copy()
@@ -111,6 +110,7 @@ if __name__ == "__main__":
                     cv2.imshow("color", color_copy)
                     cv2.waitKey(0.1)
                     cv2.destroyWindow("color")
+
             cv2.imshow("depth", depth)
             cv2.setMouseCallback("depth", mouse_callback)
             # if cv2.waitKey(1) != -1:
