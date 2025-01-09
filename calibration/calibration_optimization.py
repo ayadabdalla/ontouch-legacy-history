@@ -1,14 +1,18 @@
 # Import standard libraries
+import logging
+import os
 import sys
 import time
 import cv2
 import numpy as np
 
 # Import repo modules
+from calibration.aruco_detector import ArucoDetector
 from utils.robot import (
     FIXED_ROBOT_ORN,
     ROBOT_IP,
     WORLD_to_ROBOTONE,
+    WORLD_to_ROBOTTWO,
     generate_step_orientation,
     generate_step_pos,
     wait_until_stable_joint_velocities,
@@ -22,12 +26,17 @@ from rcsss.control.fr3_desk import FCI, Desk
 from rcsss.control.utils import load_creds_fr3_desk
 from rcsss.envs.factories import default_realsense, get_urdf_path
 
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.DEBUG)
+logger.addHandler(logging.StreamHandler())
+
 # constants
-POSE_IN_WORLD = [0, 0, 0.3, 1]
+POSE_IN_WORLD = [0, 0, 0.35, 1]
 user, pw = load_creds_fr3_desk()
 
 if __name__ == "__main__":
     single = False
+    camera_name = "wrist-two"
     # initialize devices
     resource_manger = FCI(Desk(ROBOT_IP, user, pw), unlock=True, lock_when_done=False)
     with resource_manger:
@@ -44,10 +53,10 @@ if __name__ == "__main__":
             rcsss.common.FrankaHandTCPOffset()
         ) * rcsss.common.Pose(translation=[0, 0, 0.068])
         robot.set_parameters(robot_cfg)
-        all_cameras = {
-            "wrist-one": "244222071045",
+        camera_dict = {
+            "wrist-two": "243522070385",
         }
-        camera_set = default_realsense(all_cameras)
+        camera_set = default_realsense(camera_dict)
         camera_set.start()
         camera_set.wait_for_frames()
 
@@ -64,17 +73,17 @@ if __name__ == "__main__":
                 roll=np.pi, tilt_angle=np.pi / 4, angular_step=0.005
             )
             poses = generate_step_pos(
-                POSE_IN_WORLD, r=0.08, pos_initial_angle=0, steps_nu=len(orns)
+                POSE_IN_WORLD, r=0.05, pos_initial_angle=0, steps_nu=len(orns)
             )
             views_in_world = zip(poses, orns)
         else:
-            views_in_world = zip([[0, 0, 0.2, 1]], [FIXED_ROBOT_ORN])
+            # single shot optimization
+            views_in_world = zip([[0, 0, 0.35, 1]], [FIXED_ROBOT_ORN])
         for pose_in_world, orn in views_in_world:
-            pose_in_robot = WORLD_to_ROBOTONE.dot(pose_in_world)
+            pose_in_robot = WORLD_to_ROBOTTWO.dot(pose_in_world)
             print(f"pose_in_robot: {pose_in_robot}")
             print(f"orn: {orn}")
             try:
-                print(orn[3])
                 robot.set_cartesian_position(
                     rcsss.common.Pose(
                         translation=pose_in_robot[:3],
@@ -86,11 +95,12 @@ if __name__ == "__main__":
             except Exception as e:
                 print(f"An unexpected error occurred: {e}")
                 robot.automatic_error_recovery()
-            if orn[3] == 4:
-                break
+            # if orn[3] == 4:
+            #     # break in the fourth quadrant
+            #     break
             frameset = camera_set.get_latest_frames()
-            depth = frameset.frames["wrist-one"].camera.depth.data
-            color = frameset.frames["wrist-one"].camera.color.data
+            depth = frameset.frames["wrist-two"].camera.depth.data
+            color = frameset.frames["wrist-two"].camera.color.data
 
             def mouse_callback(event, x, y, flags, param):
                 # destroy the window color first
@@ -116,6 +126,28 @@ if __name__ == "__main__":
             # if cv2.waitKey(1) != -1:
             #     break
             cv2.waitKey(0)
+            for i, camera_name in enumerate(camera_dict.keys()):
+                for marker_id in range(1, 7):
+                    camera_set.wait_for_frames()  # wait for frames to be available
+                    marker_detector = ArucoDetector(
+                        camera_set=camera_set,
+                        marker_size=0.06,
+                        marker_dict="aruco.DICT_4X4_250",
+                        marker_id=marker_id,
+                        camera_dict=camera_dict,
+                        camera_name=camera_name,
+                        visualize=True,
+                    )  # create an instance of the aruco detector
+                    pose = marker_detector.estimate_pose()  # estimate pose of the marker
+                    if pose is not None:
+                        logger.info(f"pose of {camera_name} is {pose}")
+                        logger.info(f"inverse pose of {camera_name} is {np.linalg.inv(pose)}")
+                        repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+                        file = open(
+                            f"{repo_dir}/calibration/marker_pose_{camera_name}_{marker_id}.txt", "w"
+                        )
+                        file.write(str(pose))
+                        file.close()
     #         if (
     #             np.linalg.norm(
     #                 robot.get_cartesian_position().pose_matrix()[:3, 3] - world_pose_in_robot[:3], 2

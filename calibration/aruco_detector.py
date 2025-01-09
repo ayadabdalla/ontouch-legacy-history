@@ -31,10 +31,10 @@ class ArucoDetector:
         self.camera_set = camera_set
         self.marker_size = marker_size
         self.visualize = visualize
-        self.camera_matrix = self.cam.get_device_intrinsics(camera_dict)[
+        self.camera_matrix = self.camera_set.get_device_intrinsics(camera_dict)[
             CAMERA_INTRINSICS["camera_matrix"]
         ][camera_name]["color"]
-        self.dist_coeffs = self.cam.get_device_intrinsics(camera_dict)[
+        self.dist_coeffs = self.camera_set.get_device_intrinsics(camera_dict)[
             CAMERA_INTRINSICS["dist_coeffs"]
         ][camera_name]["color"]
         self.marker_dict = (
@@ -60,7 +60,7 @@ class ArucoDetector:
         if marker_id is None:
             marker_id = self.marker_id
         if rgb is None:
-            rgb = self.cam.get_latest_frames().frames[camera_name].camera.color.data
+            rgb = self.camera_set.get_latest_frames().frames[camera_name].camera.color.data
         detected_markers = self.detect_markers(rgb)
 
         if len(detected_markers) == 0 or marker_id not in detected_markers:
@@ -134,7 +134,7 @@ if __name__ == "__main__":
     # cameras = {camera_name:camera_serial}
     camera_dict = {
         "bird-eye": "243522070364",
-        "wrist-one": "244222071045",
+        # "wrist-one": "244222071045",
         "wrist-two": "243522070385",
     }
     camera_set = default_realsense(camera_dict)
@@ -145,26 +145,27 @@ if __name__ == "__main__":
     for j in range(10):  # loop through the cameras 10 times
         # loop through all the cameras
         for i, camera_name in enumerate(camera_dict.keys()):
-            camera_set.wait_for_frames()  # wait for frames to be available
-            marker_detector = ArucoDetector(
-                camera_set=camera_set,
-                marker_size=0.14,
-                marker_dict="aruco.DICT_4X4_250",
-                marker_id=1,
-                camera_dict=camera_dict,
-                camera_name=camera_name,
-                visualize=True,
-            )  # create an instance of the aruco detector
-            pose = marker_detector.estimate_pose()  # estimate pose of the marker
-            if pose is not None:
-                logger.info(f"pose of {camera_name} is {pose}")
-                logger.info(f"inverse pose of {camera_name} is {np.linalg.inv(pose)}")
-                repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-                file = open(
-                    f"{repo_dir}/calibration/marker_pose_{camera_name}_{j}.txt", "w"
-                )
-                file.write(str(pose))
-                file.close()
+            for marker_id in range(1, 7):
+                camera_set.wait_for_frames()  # wait for frames to be available
+                marker_detector = ArucoDetector(
+                    camera_set=camera_set,
+                    marker_size=0.06,
+                    marker_dict="aruco.DICT_4X4_250",
+                    marker_id=marker_id,
+                    camera_dict=camera_dict,
+                    camera_name=camera_name,
+                    visualize=True,
+                )  # create an instance of the aruco detector
+                pose = marker_detector.estimate_pose()  # estimate pose of the marker
+                if pose is not None:
+                    logger.info(f"pose of {camera_name} is {pose}")
+                    logger.info(f"inverse pose of {camera_name} is {np.linalg.inv(pose)}")
+                    repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+                    file = open(
+                        f"{repo_dir}/calibration/marker_pose_{camera_name}_{j}_{marker_id}.txt", "w"
+                    )
+                    file.write(str(pose))
+                    file.close()
         logger.info("Press any key but q to continue to the next camera")
         if cv2.waitKey(0) == ord("q"):  # press q to exit
             camera_set.stop()

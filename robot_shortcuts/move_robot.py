@@ -13,7 +13,7 @@ from rcsss.envs.factories import (
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
-ROBOT_IP = "192.168.101.1"
+ROBOT_IP = "192.168.102.1"
 ROBOT_INSTANCE = RobotInstance.HARDWARE
 URDF_PATH = None
 def main():
@@ -50,10 +50,10 @@ def main():
         intended_pose = robot.get_cartesian_position() 
 
 
-        absolute_z = 0.2 #cm
+        absolute_z = 0.35 #cm
         # ik.ik(translation, rotation_matrix, absolute_z)
         # sys.exit()
-        intended_pose = rcsss.common.Pose(translation=[0.615,-0.01,absolute_z], rotation=rotation_matrix)
+        intended_pose = rcsss.common.Pose(translation=[0.45,-0.01,absolute_z], rotation=rotation_matrix)
         print(intended_pose,"after moving")
         robot.set_cartesian_position(
             intended_pose

@@ -8,9 +8,9 @@ from utils.transformations import rt2hom
 
 # Constants
 WORLD_to_ROBOTONE = rt2hom(np.eye(3), [0.45, -0.01, 0])
-WORLD_to_ROBOTTWO = rt2hom(np.diag([-1, -1, 1]), [0.615, 0.01, 0])
+WORLD_to_ROBOTTWO = rt2hom(np.diag([-1, -1, 1]), [0.5, 0.01, 0])
 FIXED_ROBOT_ORN = [0, np.pi, 0]
-ROBOT_IP = "192.168.101.1"
+ROBOT_IP = "192.168.102.1"
 URDF_PATH = None
 HOME_POSE_JS = np.array([0, -np.pi / 4, 0, -3 * np.pi / 4, 0, np.pi / 2, np.pi / 4])  # joint space
 HOME_POSE_TQ = np.array([
@@ -56,23 +56,7 @@ def generate_step_orientation(roll, tilt_angle, angular_step):
     np.ndarray: An array of shape (N, 4) where each row contains [yaw, pitch, roll, quadrant].
 
     """
-
     ORN_array = []
-    yaw = 0
-    pitch = -tilt_angle + np.pi
-    quadrant = 0  # +ve x, -ve y
-    while yaw <= tilt_angle and pitch - np.pi <= 0:
-        ORN_array.append([yaw, pitch, roll, quadrant])
-        yaw += angular_step
-        pitch += angular_step
-
-    yaw = tilt_angle
-    pitch = 0 + np.pi
-    quadrant = 1  # -ve x, -ve y
-    while yaw >= 0 and pitch - np.pi <= tilt_angle:
-        ORN_array.append([yaw, pitch, roll, quadrant])
-        yaw -= angular_step
-        pitch += angular_step
 
     yaw = 0
     pitch = tilt_angle + np.pi
@@ -89,6 +73,23 @@ def generate_step_orientation(roll, tilt_angle, angular_step):
         ORN_array.append([yaw, pitch, roll, quadrant])
         yaw += angular_step
         pitch -= angular_step
+
+    yaw = 0
+    pitch = -tilt_angle + np.pi
+    quadrant = 0  # +ve x, -ve y
+    while yaw <= tilt_angle and pitch - np.pi <= 0:
+        ORN_array.append([yaw, pitch, roll, quadrant])
+        yaw += angular_step
+        pitch += angular_step
+
+    yaw = tilt_angle
+    pitch = 0 + np.pi
+    quadrant = 1  # -ve x, -ve y
+    while yaw >= 0 and pitch - np.pi <= tilt_angle:
+        ORN_array.append([yaw, pitch, roll, quadrant])
+        yaw -= angular_step
+        pitch += angular_step
+
 
     return np.array(ORN_array, dtype=np.float64)
 
