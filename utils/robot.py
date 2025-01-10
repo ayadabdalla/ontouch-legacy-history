@@ -8,7 +8,7 @@ from utils.transformations import rt2hom
 
 # Constants
 WORLD_to_ROBOTONE = rt2hom(np.eye(3), [0.45, -0.01, 0])
-WORLD_to_ROBOTTWO = rt2hom(np.diag([-1, -1, 1]), [0.45, 0.01, 0])
+WORLD_to_ROBOTTWO = rt2hom(np.diag([-1, -1, 1]), [0.6, 0.01, 0])
 FIXED_ROBOT_ORN = [0, np.pi, 0]
 ROBOT_IP = "192.168.102.1"
 URDF_PATH = None
@@ -183,6 +183,6 @@ def generate_step_pos(
 def wait_until_stable_joint_velocities(robot):
     # wait for joint velocity to be very close to 0
     while True:
-        if np.all(np.abs(robot.get_joint_velocity()) < 8e-3):
+        if np.all(np.abs(robot.get_joint_velocity()) < 3e-3):
             break
         time.sleep(0.1)

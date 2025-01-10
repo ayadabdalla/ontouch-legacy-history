@@ -1,4 +1,5 @@
 
+# Some of these utilities are taken from robot_io TODO: add link to robot_io
 import numpy as np
 from scipy.spatial.transform import Rotation as R
 
@@ -52,12 +53,21 @@ def pos_orn_to_matrix(pos, orn):
     :return: 4x4 homogeneous transformation
     """
     mat = np.eye(4)
-    if isinstance(orn, np.quaternion):
-        orn = np_quat_to_scipy_quat(orn)
-        mat[:3, :3] = R.from_quat(orn).as_matrix()
-    elif len(orn) == 4:
+    # if isinstance(orn, np.quaternion): #TODO: handle np.quatrenion
+    #     orn = np_quat_to_scipy_quat(orn)
+    #     mat[:3, :3] = R.from_quat(orn).as_matrix()
+    if len(orn) == 4:
         mat[:3, :3] = R.from_quat(orn).as_matrix()
     elif len(orn) == 3:
         mat[:3, :3] = R.from_euler("xyz", orn).as_matrix()
     mat[:3, 3] = pos
     return mat
+
+def matrix_to_pos_orn(mat):
+    """
+    :param mat: 4x4 homogeneous transformation
+    :return: tuple(position: np.array of shape (3,), orientation: np.array of shape (4,) -> quaternion xyzw)
+    """
+    orn = R.from_matrix(mat[:3, :3]).as_quat()
+    pos = mat[:3, 3]
+    return pos, orn

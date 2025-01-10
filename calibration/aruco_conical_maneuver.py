@@ -37,11 +37,20 @@ repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 if __name__ == "__main__":
+    # script variables
+    cam_marker_transforms = {}
+    tcp_robot_transforms = {}
+    for i in range(1, 7):
+        cam_marker_transforms[i] = []
+        tcp_robot_transforms[i] = []
     single = False
+
     # initialize devices
     resource_manger = FCI(Desk(ROBOT_IP, user, pw), unlock=True, lock_when_done=False)
     with resource_manger:
         camera_name = "wrist-two"
+        if not os.path.exists(f"{repo_dir}/calibration/data/{camera_name}"):
+            os.makedirs(f"{repo_dir}/calibration/data/{camera_name}")
         urdf_path = get_urdf_path(
             urdf_path=None, allow_none_if_not_found=False
         )
@@ -62,6 +71,7 @@ if __name__ == "__main__":
         camera_set.start()
         camera_set.wait_for_frames()
 
+    # initialize system
         marker_detector = ArucoDetector(
             camera_set=camera_set,
             marker_size=0.05,
@@ -70,30 +80,27 @@ if __name__ == "__main__":
             camera_dict=camera_dict,
             camera_name=camera_name,
             visualize=False,
-        )  # create an instance of the aruco detector
-        
-        # get initial robot pose
+        )
         start_pos = robot.get_cartesian_position().pose_matrix()[:3, 3]
         start_rot = robot.get_cartesian_position().pose_matrix()[:3, :3]
-        print(f"start_pos: {start_pos}")
-        print(f"start_rot: {start_rot}")
+        logger.info(f"start_pos: {start_pos}")
+        logger.info(f"start_rot: {start_rot}")
 
-        i = 0
-        transforms = []
+        # start system
         if not single:
             orns = generate_step_orientation(
                 roll=np.pi, tilt_angle=np.pi / 4, angular_step=0.05
             )
             poses = generate_step_pos(
-                POSE_IN_WORLD, r=0.05, pos_initial_angle=0, steps_nu=len(orns),disturbance_step=0.005
+                POSE_IN_WORLD, r=0.05, pos_initial_angle=0, steps_nu=len(orns),disturbance_step=0.01
             )
+            if len(poses) == len(orns) * 7: #generated poses have controlled noise
+                orns = np.repeat(orns, 7, axis=0)
             views_in_world = zip(poses, orns)
         else:
-            # single shot optimization
-            views_in_world = zip([[0, 0, 0.35, 1]], [FIXED_ROBOT_ORN])
+            views_in_world = zip([POSE_IN_WORLD], [FIXED_ROBOT_ORN])
         for j,(pose_in_world, orn) in enumerate(views_in_world):
-            # show loop progress bar
-            print(f"Progress: {j}/{len(poses)}")
+            logger.info(f"Progress: {j+1}/{len(orns)}")
             pose_in_robot = WORLD_to_ROBOTTWO.dot(pose_in_world)
             try:
                 robot.set_cartesian_position(
@@ -110,16 +117,26 @@ if __name__ == "__main__":
             frameset = camera_set.get_latest_frames()
             depth = frameset.frames["wrist-two"].camera.depth.data
             color = frameset.frames["wrist-two"].camera.color.data
+
+            # detect markers and store data
             for i, camera_name in enumerate(camera_dict.keys()):
                 for marker_id in range(1, 7):
                     marker_detector.marker_id = marker_id
                     pose = marker_detector.estimate_pose()
                     if pose is not None:
-                        file = open(
-                            f"{repo_dir}/calibration/marker_pose_{camera_name}_{j}_{marker_id}.txt", "w"
-                        )
-                        file.write(str(pose))
-                        file.close()
+                        cam_marker_transforms[marker_id].append(pose)
+                        pose_in_robot = robot.get_cartesian_position().pose_matrix()
+                        tcp_robot_transforms[marker_id].append(pose_in_robot)
+                    np.save(
+                        f"{repo_dir}/calibration/data/{camera_name}/wcamera_marker_transforms_{marker_id}",
+                        cam_marker_transforms[marker_id],
+                        allow_pickle=True,
+                    )
+                    np.save(
+                        f"{repo_dir}/calibration/data/{camera_name}/robot_tcp_transforms_{marker_id}",
+                        tcp_robot_transforms[marker_id],
+                        allow_pickle=True,
+                    )
         #finalize script
         camera_set.stop()
-        print("Done!")
+        logger.info("Done!")
