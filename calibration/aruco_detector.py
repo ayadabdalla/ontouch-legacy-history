@@ -29,6 +29,7 @@ class ArucoDetector:
         visualize=True,
     ):
         self.camera_set = camera_set
+        self.camera_name = camera_name
         self.marker_size = marker_size
         self.visualize = visualize
         self.camera_matrix = self.camera_set.get_device_intrinsics(camera_dict)[
@@ -60,7 +61,7 @@ class ArucoDetector:
         if marker_id is None:
             marker_id = self.marker_id
         if rgb is None:
-            rgb = self.camera_set.get_latest_frames().frames[camera_name].camera.color.data
+            rgb = self.camera_set.get_latest_frames().frames[self.camera_name].camera.color.data
         detected_markers = self.detect_markers(rgb)
 
         if len(detected_markers) == 0 or marker_id not in detected_markers:
@@ -104,7 +105,7 @@ class ArucoDetector:
                 rvec = np.asarray(rvec, dtype=np.float64).reshape(3, 1)
                 tvec = np.asarray(tvec, dtype=np.float64).reshape(3, 1)
                 cv2.drawFrameAxes(
-                    rgb, self.camera_matrix, dist_coeffs, rvec, tvec, 0.14, 2
+                    rgb, self.camera_matrix, dist_coeffs, rvec, tvec, 0.05, 2
                 )
 
             aruco.drawDetectedMarkers(rgb, corners)
