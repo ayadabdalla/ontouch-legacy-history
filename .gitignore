@@ -1,5 +1,8 @@
 .ontouch_venv
 *__pycache__*
 *.json
+<<<<<<< Updated upstream
 *.txt
+=======
+>>>>>>> Stashed changes
 *.npy
