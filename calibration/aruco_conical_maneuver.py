@@ -118,25 +118,25 @@ if __name__ == "__main__":
             depth = frameset.frames["wrist-two"].camera.depth.data
             color = frameset.frames["wrist-two"].camera.color.data
 
-            # detect markers and store data
-            for i, camera_name in enumerate(camera_dict.keys()):
-                for marker_id in range(1, 7):
-                    marker_detector.marker_id = marker_id
-                    pose = marker_detector.estimate_pose()
-                    if pose is not None:
-                        cam_marker_transforms[marker_id].append(pose)
-                        pose_in_robot = robot.get_cartesian_position().pose_matrix()
-                        tcp_robot_transforms[marker_id].append(pose_in_robot)
-                    np.save(
-                        f"{repo_dir}/calibration/data/{camera_name}/wcamera_marker_transforms_{marker_id}",
-                        cam_marker_transforms[marker_id],
-                        allow_pickle=True,
-                    )
-                    np.save(
-                        f"{repo_dir}/calibration/data/{camera_name}/robot_tcp_transforms_{marker_id}",
-                        tcp_robot_transforms[marker_id],
-                        allow_pickle=True,
-                    )
+            # # detect markers and store data
+            # for i, camera_name in enumerate(camera_dict.keys()):
+            #     for marker_id in range(1, 7):
+            #         marker_detector.marker_id = marker_id
+            #         pose = marker_detector.estimate_pose()
+            #         if pose is not None:
+            #             cam_marker_transforms[marker_id].append(pose)
+            #             pose_in_robot = robot.get_cartesian_position().pose_matrix()
+            #             tcp_robot_transforms[marker_id].append(pose_in_robot)
+            #         np.save(
+            #             f"{repo_dir}/calibration/data/{camera_name}/wcamera_marker_transforms_{marker_id}",
+            #             cam_marker_transforms[marker_id],
+            #             allow_pickle=True,
+            #         )
+            #         np.save(
+            #             f"{repo_dir}/calibration/data/{camera_name}/robot_tcp_transforms_{marker_id}",
+            #             tcp_robot_transforms[marker_id],
+            #             allow_pickle=True,
+            #         )
         #finalize script
         camera_set.stop()
         logger.info("Done!")

@@ -10,14 +10,13 @@ logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
 logger.addHandler(logging.StreamHandler())
 
-all_cameras = {
-    "bird-eye": "243522070364",
-    # "wrist": "244222071045",
-    "wrist_2": "243522070385"
-}
+# all_cameras = {
+#     "bird-eye": "243522070364",
+#     # "wrist": "244222071045",
+#     "wrist_2": "243522070385"
+# }
+all_cameras={"D405": "218622278131"}
 camera_set = default_realsense(all_cameras)
-# all_cameras={"D405": "218622278131"}
-# camera_set = default_realsense(all_cameras)
 camera_set.start()
 print(camera_set.camera_names)
 print(camera_set.get_depth_shape())
