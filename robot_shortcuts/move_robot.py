@@ -45,10 +45,10 @@ def main():
         
         # Convert rotation matrix to RPY angles
         r = R.from_matrix(rotation_matrix)
-        robot.move_home()
+        # robot.move_home()
 
         print(intended_pose,"intended pose before moving")
-        robot.set_cartesian_position(intended_pose)
+        # robot.set_cartesian_position(intended_pose)
         print(robot.get_cartesian_position(),"intended pose after moving")
 
 if __name__ == "__main__":

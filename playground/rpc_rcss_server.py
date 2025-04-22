@@ -12,15 +12,18 @@ from rcsss.control.fr3_desk import FCI, Desk
 from rcsss.control.utils import load_creds_fr3_desk
 from rcsss.envs.factories import default_realsense, get_urdf_path
 
+#TODO: HARD CODED VALUES
 ROBOT_IP = "192.168.104.1"
 USER = "Abdullah"  # Consider using environment variables for credentials
 PW = '"5MrZ_ve?CK>,L4'
+PORT = 8000
+TCP_TRANSLATION_OFFSET = [0, 0, 0]
 
 class RPCServer:
     class RequestHandler(xmlrpc.server.SimpleXMLRPCRequestHandler):
         rpc_paths = ('/RPC2',)
 
-    def __init__(self, host='localhost', port=8000):
+    def __init__(self, host='localhost', port=PORT):
         self.host = host
         self.port = port
         
@@ -73,7 +76,7 @@ class RPCServer:
                 self.fr3_config.controller = IKController.robotics_library
                 self.fr3_config.tcp_offset = rcsss.common.Pose(
                     rcsss.common.FrankaHandTCPOffset()
-                ) * rcsss.common.Pose(translation=[0, 0, 0.068])
+                ) * rcsss.common.Pose(translation=TCP_TRANSLATION_OFFSET)
                 # Apply configuration to robot
                 self.robot.set_parameters(self.fr3_config)
                 print("RCSSS components initialized successfully")
@@ -234,6 +237,17 @@ class RPCServer:
                     return {"pose_matrix": pose_matrix.tolist() if hasattr(pose_matrix, 'tolist') else list(pose_matrix)}
             except Exception as e:
                 return {"error": f"Failed to get pose matrix: {str(e)}"}
+            
+    def get_cartesian_position(self):
+        with self.resource_manager:
+            """Get current robot position"""
+            if self.robot is None:
+                return {"error": "Robot not initialized"}
+            try:
+                cartesian_position = self.robot.get_cartesian_position()
+                return {"cartesian_position": cartesian_position}
+            except Exception as e:
+                return {"error": f"Failed to get cartesian position: {str(e)}"}
     
     # Desk methods
     def desk_connect(self):
@@ -349,6 +363,30 @@ class RPCServer:
             self.server.server_close()
             print("Server shut down")
 
+    def set_cartesian_position(self, target_pose):
+        """Set the Cartesian position of the robot
+        
+        Args:
+            target_pose: Dictionary with 'position' and 'orientation' keys
+        """
+        if self.robot is None:
+            return {"error": "Robot not initialized"}
+        
+        try:
+            # Convert dictionary to Pose object if needed
+            if isinstance(target_pose, dict):
+                pose = rcsss.common.Pose(
+                    translation=target_pose.get('position'),
+                    rotation=target_pose.get('orientation')
+                )
+            else:
+                pose = target_pose
+            
+            # Set Cartesian position
+            self.robot.set_cartesian_position(pose)
+            return {"status": "success"}
+        except Exception as e:
+            return {"error": f"Failed to set Cartesian position: {str(e)}"}
 # Example usage for server:
 if __name__ == "__main__":
     # Create server instance
