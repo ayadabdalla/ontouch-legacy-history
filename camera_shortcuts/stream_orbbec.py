@@ -24,7 +24,17 @@ from pyorbbecsdk import VideoStreamProfile
 # from pyorbbecsdk.utils import frame_to_bgr_image
 
 ESC_KEY = 27
-
+def get_image_from_stream(pipeline):
+    frames: FrameSet = pipeline.wait_for_frames(100)
+    if frames is None:
+        return None
+    color_frame = frames.get_color_frame()
+    if color_frame is None:
+        return None
+    color_image = color_frame.get_data()
+    color_image = color_image.reshape((1080, 1920, 3))
+    color_image = cv2.cvtColor(color_image, cv2.COLOR_RGB2BGR)
+    return color_image
 
 def main():
     import sys
@@ -41,6 +51,8 @@ def main():
         finally:
             termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
         return ch
+
+
 
     config = Config()
     pipeline = Pipeline()
@@ -60,19 +72,9 @@ def main():
     print("stream started")
     while True:
         try:
-            frames: FrameSet = pipeline.wait_for_frames(100)
-            if frames is None:
-                continue
-            color_frame = frames.get_color_frame()
-            if color_frame is None:
-                continue
-            # covert to RGB format
-            # color_image = frame_to_bgr_image(color_frame)
-            color_image= color_frame.get_data()
-            color_image = color_image.reshape((1080, 1920, 3))
-            color_image = cv2.cvtColor(color_image, cv2.COLOR_RGB2BGR)
+            color_image = get_image_from_stream(pipeline)
             if color_image is None:
-                print("failed to convert frame to image")
+                print("No image retrieved from stream")
                 continue
             key = wait_for_keypress()
             print(f"You pressed: {repr(key)}")
