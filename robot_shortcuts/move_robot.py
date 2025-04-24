@@ -25,7 +25,7 @@ ROBOT_INSTANCE = RobotInstance.HARDWARE
 def main():
     user, pw = load_creds_fr3_desk()
     logger.info("Initializing FCI...")
-    resource_manger = FCI(Desk(ROBOT_IP, user, pw), unlock=True, lock_when_done=False, guiding_mode_when_done=False)
+    resource_manger = FCI(Desk(ROBOT_IP, user, pw), unlock=False, lock_when_done=False, guiding_mode_when_done=False)
     logger.info("Initialized FCI, Connecting to robot...")
     with resource_manger:
         logger.info("Connected to robot.")
@@ -34,19 +34,26 @@ def main():
         robot = rcsss.hw.FR3(ROBOT_IP, ik)
         robot_cfg = FR3Config()
         robot_cfg.controller = IKController.robotics_library
-        robot_cfg.tcp_offset = rcsss.common.Pose(rcsss.common.FrankaHandTCPOffset()) * rcsss.common.Pose(translation=[0, 0, 0])
+        robotics_library_tcp_offset = 0.185 #measured from flange to finger tip, automatically applied by the internal controller.
+        robot_cfg.tcp_offset = rcsss.common.Pose(rcsss.common.FrankaHandTCPOffset()) * rcsss.common.Pose(translation=[0, 0, robotics_library_tcp_offset])
         robot.set_parameters(robot_cfg)
         logger.info("Robot parameters set.")
-        print(robot.get_cartesian_position(),"current pose")
+        # define a starting pose for the handover
+        rotation_matrix = np.array([
+            [-0.00617474, -0.999715, 0.023071],
+            [0.0317128, -0.0232556, -0.999226],
+            [0.999478, -0.00543832, 0.0318473]
+        ])
+        handover_pose = rcsss.common.Pose(translation=[0.59,0.18,0.24], rotation=rotation_matrix) #absolute pose for robot ee looking down, camera forward
+        robot.set_cartesian_position(handover_pose)
+        current_pose = robot.get_cartesian_position()
+        print(current_pose,"current pose")
+        relative_pose_in_tcp_frame = [0,0,0.4]
+        forward_translation = np.dot(rotation_matrix, relative_pose_in_tcp_frame) + current_pose.translation()
+        forward_pose = rcsss.common.Pose(translation=forward_translation, rotation=rotation_matrix)
+        robot.set_cartesian_position(forward_pose)
 
-
-        rotation_matrix = np.array([[1, 0, 0], [0, -1, 0], [0, 0, -1]]) #absolute rotation matrix for robot ee looking down, camera forward
-        absolute_z = 0.1 #cm
-        intended_pose = rcsss.common.Pose(translation=[0.45,0.01,absolute_z], rotation=rotation_matrix) #absolute pose for robot ee looking down, camera forward
-        
-        print(intended_pose,"intended pose")
-        robot.set_cartesian_position(intended_pose)
-        print(robot.get_cartesian_position(),"pose after moving")
+        print(forward_pose,"intended relative pose")
 
 if __name__ == "__main__":
     main()

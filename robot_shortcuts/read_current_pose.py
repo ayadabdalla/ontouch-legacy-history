@@ -17,14 +17,15 @@ ROBOT_INSTANCE = RobotInstance.HARDWARE
 
 def main():
     user, pw = load_creds_fr3_desk()
-    resource_manger = FCI(Desk(ROBOT_IP, user, pw), unlock=True, lock_when_done=False, guiding_mode_when_done=False)
+    resource_manger = FCI(Desk(ROBOT_IP, user, pw), unlock=False, lock_when_done=False, guiding_mode_when_done=False)
     with resource_manger:
         urdf_path = get_urdf_path(urdf_path=None, allow_none_if_not_found=False) #get urdf from site packages if not provided
         ik = rcsss.common.IK(urdf_path)
         robot = rcsss.hw.FR3(ROBOT_IP, ik)
         robot_cfg = FR3Config()
         robot_cfg.controller = IKController.robotics_library
-        robot_cfg.tcp_offset = rcsss.common.Pose(rcsss.common.FrankaHandTCPOffset()) * rcsss.common.Pose(translation=[0, 0, 0])        
+        robot_cfg.tcp_offset = rcsss.common.Pose(rcsss.common.FrankaHandTCPOffset()) * rcsss.common.Pose(translation=[0, 0, 0])  
+        robot.set_parameters(robot_cfg)      
         print(robot.get_cartesian_position(),"current pose")
 
 if __name__ == "__main__":
