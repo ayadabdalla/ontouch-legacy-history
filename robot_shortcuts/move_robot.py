@@ -46,14 +46,24 @@ def main():
         ])
         handover_pose = rcsss.common.Pose(translation=[0.59,0.18,0.24], rotation=rotation_matrix) #absolute pose for robot ee looking down, camera forward
         robot.set_cartesian_position(handover_pose)
-        current_pose = robot.get_cartesian_position()
-        print(current_pose,"current pose")
-        relative_pose_in_tcp_frame = [0,0,0.4]
-        forward_translation = np.dot(rotation_matrix, relative_pose_in_tcp_frame) + current_pose.translation()
-        forward_pose = rcsss.common.Pose(translation=forward_translation, rotation=rotation_matrix)
-        robot.set_cartesian_position(forward_pose)
+        # current_pose = robot.get_cartesian_position()
+        # print(current_pose,"current pose")
+        # relative_pose_in_tcp_frame = [0,0,0.4]
+        # forward_translation = np.dot(rotation_matrix, relative_pose_in_tcp_frame) + current_pose.translation()
+        # forward_pose = rcsss.common.Pose(translation=forward_translation, rotation=rotation_matrix)
+        # robot.set_cartesian_position(forward_pose)
 
-        print(forward_pose,"intended relative pose")
+        # pose_translation = current_pose.translation()
+        # pose_rotation = current_pose.pose_matrix()[:3, :3]
+        # pose_translation[2] = 0
+        # pose_translation[0] = 0.5
+        # pose = rcsss.common.Pose(translation=pose_translation, rotation=pose_rotation)
+        # try:
+        #     robot.set_cartesian_position(pose)
+        # except rcsss.exceptions.FrankaControlException as e:
+        #     logger.error("FrankaControlException: %s", e)
+        #     robot.automatic_error_recovery()
+        # print(forward_pose,"intended relative pose")
 
 if __name__ == "__main__":
     main()

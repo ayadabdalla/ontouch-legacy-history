@@ -27,6 +27,7 @@ def main():
         robot_cfg.tcp_offset = rcsss.common.Pose(rcsss.common.FrankaHandTCPOffset()) * rcsss.common.Pose(translation=[0, 0, 0])  
         robot.set_parameters(robot_cfg)      
         print(robot.get_cartesian_position(),"current pose")
+        print(robot.get_joint_position(),"joint position")
 
 if __name__ == "__main__":
     main()
