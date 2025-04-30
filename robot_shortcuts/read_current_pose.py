@@ -28,6 +28,7 @@ def main():
         robot.set_parameters(robot_cfg)      
         print(robot.get_cartesian_position(),"current pose")
         print(robot.get_joint_position(),"joint position")
+        print(robot.get_cartesian_position().rotation_q())
 
 if __name__ == "__main__":
     main()

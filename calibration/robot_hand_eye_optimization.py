@@ -145,3 +145,46 @@ np.save(
     h_T_m,
     allow_pickle=True,
 )
+
+# run it again initializing the camera pose with the result of the previous optimization
+init = np.zeros(14)
+# Initialize camera pose (r_T_c) - assuming camera is roughly above the robot looking down with z away from camera lens
+init[0] = r_T_c[0, 3]  # x position
+init[1] = r_T_c[1, 3]  # y position
+init[2] = r_T_c[2, 3]  # z position
+init[3:7] = res.x[3:7] # orientation quaternion
+# Initialize marker_board pose (h_T_m) - assuming marker_board is roughly in front of TCP
+init[7] = h_T_m[0, 3]  # x position
+init[8] = h_T_m[1, 3]  # y position
+init[9] = h_T_m[2, 3]  # z position
+init[10:14] = res.x[10:14] # orientation quaternion
+print(f"Initial loss: {fun(init)}")
+# Add constraint for quaternion normalization
+constraints = [
+    {'type': 'eq', 'fun': lambda x: np.linalg.norm(x[3:7]) - 1},  # camera orientation
+    {'type': 'eq', 'fun': lambda x: np.linalg.norm(x[10:14]) - 1}  # marker_board orientation
+]
+res = minimize(
+    fun, init, method='SLSQP', 
+    bounds=bnds, 
+    constraints=constraints,
+    tol=1e-8, 
+    options={'maxiter': 10000}
+)
+# Extract results
+r_T_c = pos_orn_to_matrix(res.x[:3], res.x[3:7])
+h_T_m = pos_orn_to_matrix(res.x[7:10], res.x[10:14])
+print("Optimization results:")
+print(f"camera in robot base transform:\n{r_T_c}")
+print(f"marker_board in TCP transform:\n{h_T_m}")
+# Save the transforms
+np.save(
+    f"{repository_directory}/calibration/data/{camera_name}/robotbase_camera_transform_{camera_name}_fr4",
+    r_T_c,
+    allow_pickle=True,
+)
+np.save(
+    f"{repository_directory}/calibration/data/{camera_name}/tcp_marker_board_transform_{camera_name}_fr4",
+    h_T_m,
+    allow_pickle=True,
+)

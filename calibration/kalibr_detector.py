@@ -139,7 +139,7 @@ class KalibrDetector:
             # Detect AprilTags
             detections = self.apriltag_detector.detect(gray)
 
-            if len(detections) > 0:
+            if len(detections) > 3:
                 detected = True
                 ids = []
 
