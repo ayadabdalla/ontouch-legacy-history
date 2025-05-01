@@ -117,48 +117,9 @@ def main():
         ) * rcsss.common.Pose(translation=[0, 0, robotics_library_tcp_offset])
         robot.set_parameters(robot_cfg)
         logger.info("Robot parameters set.")
-        # define a starting pose for the handover
-        # rotation_matrix = np.array(
-        #     [
-        #         [0.062494, 0.995003, 0.0778738],
-        #         [0.0662755, 0.0737168, -0.995075],
-        #         [-0.995842, 0.0673473, -0.0613374],
-        #     ]
-        # )
-        rotation_matrix = np.array([
-            [0.0166574, 0.999784, 0.0124351],
-            [0.124451, 0.010267, -0.992173],
-            [-0.992086, 0.0180745, -0.124253]
-        ])
-        # rotation_matrix = np.array([
-        #     [-0.00617474, -0.999715, 0.023071],
-        #     [0.0317128, -0.0232556, -0.999226],
-        #     [0.999478, -0.00543832, 0.0318473]
-        # ])
-        nice_orn = R.from_matrix(rotation_matrix)
-        nice_quat = nice_orn.as_quat(
-            scalar_first=True
-        )  # Convert rotation matrix to quaternion
-
-        # handover_pose = rcsss.common.Pose(translation=[0.59,0.18,0.24], rotation=rotation_matrix) #absolute pose for robot ee looking down, camera forward
-        # robot.set_cartesian_position(handover_pose)
 
         trajectories = [
-            "/home/ayad/ontouch/phantomtouch/phantomdata/trajectories/e0/hand_keypoints_e0_right.npz",
-            "/home/ayad/ontouch/phantomtouch/phantomdata/trajectories/e1/hand_keypoints_e1_right.npz",
-            "/home/ayad/ontouch/phantomtouch/phantomdata/trajectories/e2/hand_keypoints_e2_right.npz",
-            "/home/ayad/ontouch/phantomtouch/phantomdata/trajectories/e3/hand_keypoints_e3_right.npz",
-            "/home/ayad/ontouch/phantomtouch/phantomdata/trajectories/e4/hand_keypoints_e4_right.npz",
-            "/home/ayad/ontouch/phantomtouch/phantomdata/trajectories/e5/hand_keypoints_e5_right.npz",
-            "/home/ayad/ontouch/phantomtouch/phantomdata/trajectories/e6/hand_keypoints_e6_right.npz",
-            "/home/ayad/ontouch/phantomtouch/phantomdata/trajectories/e7/hand_keypoints_e7_right.npz",
-            "/home/ayad/ontouch/phantomtouch/phantomdata/trajectories/e8/hand_keypoints_e8_right.npz",
-            "/home/ayad/ontouch/phantomtouch/phantomdata/trajectories/e9/hand_keypoints_e9_right.npz",
-            "/home/ayad/ontouch/phantomtouch/phantomdata/trajectories/e10/hand_keypoints_e10_right.npz",
-            "/home/ayad/ontouch/phantomtouch/phantomdata/trajectories/e11/hand_keypoints_e11_right.npz",
-            "/home/ayad/ontouch/phantomtouch/phantomdata/trajectories/e12/hand_keypoints_e12_right.npz",
-            "/home/ayad/ontouch/phantomtouch/phantomdata/trajectories/e13/hand_keypoints_e13_right.npz",
-            "/home/ayad/ontouch/phantomtouch/phantomdata/trajectories/e14/hand_keypoints_e14_right.npz",
+            "/home/ayad/ontouch/phantomtouch/phantomdata/trajectories/e0/hand_keypoints_e0_right.npz"
         ]
         # trajectories = np.load(trajectory_path)
         extrinsics = np.load(
@@ -167,9 +128,9 @@ def main():
         # filter trajectories
         positions, rotations, thumbs = filter_trajectories(trajectories)
         # convert positions to robot base frame
-        positions = positions[9]
-        rotations = rotations[9]
-        thumbs = thumbs[9]
+        positions = positions[0]
+        rotations = rotations[0]
+        thumbs = thumbs[0]
 
         positions = np.concatenate(
             [positions, np.ones((positions.shape[0], 1))], axis=1
@@ -201,24 +162,6 @@ def main():
                 rotation=rotation_matrix
             )
             robot.set_cartesian_position(pose)
-        # current_pose = robot.get_cartesian_position()
-        # print(current_pose,"current pose")
-        # relative_pose_in_tcp_frame = [0,0,0.4]
-        # forward_translation = np.dot(rotation_matrix, relative_pose_in_tcp_frame) + current_pose.translation()
-        # forward_pose = rcsss.common.Pose(translation=forward_translation, rotation=rotation_matrix)
-        # robot.set_cartesian_position(forward_pose)
-
-        # pose_translation = current_pose.translation()
-        # pose_rotation = current_pose.pose_matrix()[:3, :3]
-        # pose_translation[2] = 0
-        # pose_translation[0] = 0.5
-        # pose = rcsss.common.Pose(translation=pose_translation, rotation=pose_rotation)
-        # try:
-        #     robot.set_cartesian_position(pose)
-        # except rcsss.exceptions.FrankaControlException as e:
-        #     logger.error("FrankaControlException: %s", e)
-        #     robot.automatic_error_recovery()
-        # print(forward_pose,"intended relative pose")
 
 
 if __name__ == "__main__":
