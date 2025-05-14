@@ -18,10 +18,9 @@ import sys
 
 import cv2
 import numpy as np
-
-from pyorbbecsdk import Pipeline, Config, OBSensorType, OBStreamType, AlignFilter
-from utils import frame_to_bgr_image
-
+from pyorbbecsdk import Pipeline, Config, AlignFilter, OBSensorType, OBStreamType
+from playground.rpc_client import RPCClient
+from utils.orbbec_utils import frame_to_bgr_image
 ESC_KEY = 27
 
 MIN_DEPTH = 20  # 20mm
@@ -29,6 +28,7 @@ MAX_DEPTH = 10000  # 10000mm
 # Temporal filter for smoothing depth data over time
 
 def main(argv):
+
     pipeline = Pipeline()
     config = Config()
     parser = argparse.ArgumentParser()
@@ -94,8 +94,7 @@ def main(argv):
             cv2.imshow("color", color_image)
             depth_show = cv2.normalize(depth_data, None, 0, 255, cv2.NORM_MINMAX, dtype=cv2.CV_8U)
             cv2.imshow("depth", depth_show)
-            if cv2.waitKey(1) in [ord('q'), ESC_KEY]:
-                break
+            cv2.waitKey(0)
         except KeyboardInterrupt:
             break
     cv2.destroyAllWindows()

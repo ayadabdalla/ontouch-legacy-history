@@ -27,6 +27,9 @@ logger.addHandler(console_handler)
 
 ROBOT_IP = "192.168.104.1"
 ROBOT_INSTANCE = RobotInstance.HARDWARE
+extrinsics = np.load("/home/ayad/ontouch/calibration/data/orbbec/robotbase_camera_transform_orbbec_fr4.npy")
+
+
 def key_callback(window, key, scancode, action, mods):
     """
     GLFW key callback to interactively control joint positions.

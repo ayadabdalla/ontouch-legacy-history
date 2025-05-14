@@ -23,7 +23,8 @@ class RPCServer:
     class RequestHandler(xmlrpc.server.SimpleXMLRPCRequestHandler):
         rpc_paths = ('/RPC2',)
 
-    def __init__(self, host='localhost', port=PORT):
+    def __init__(self, host='0.0.0.0', port=PORT):
+
         self.host = host
         self.port = port
         
@@ -58,28 +59,27 @@ class RPCServer:
             # Initialize Desk interface
             self.desk = Desk(ROBOT_IP, USER, PW)
             # Initialize FCI
-            self.fci = FCI(self.desk, unlock=True, lock_when_done=False)
+            self.fci = FCI(self.desk, unlock=False, lock_when_done=False)
             # Get URDF path
             urdf_path = get_urdf_path(
-                urdf_path=None, allow_none_if_not_found=False
-            )
+            urdf_path=None, allow_none_if_not_found=False
+        )
+
                         
             # Set resource manager
-            self.resource_manager = self.fci
-            with self.resource_manager:
-                # Initialize IK
-                self.ik = rcsss.common.IK(urdf_path)
-                # Initialize robot
-                self.robot = rcsss.hw.FR3(ROBOT_IP, self.ik)
-                # Configure FR3
-                self.fr3_config = FR3Config()
-                self.fr3_config.controller = IKController.robotics_library
-                self.fr3_config.tcp_offset = rcsss.common.Pose(
-                    rcsss.common.FrankaHandTCPOffset()
-                ) * rcsss.common.Pose(translation=TCP_TRANSLATION_OFFSET)
-                # Apply configuration to robot
-                self.robot.set_parameters(self.fr3_config)
-                print("RCSSS components initialized successfully")
+            self.fci.__enter__()
+            ik = rcsss.common.IK(urdf_path)
+            robot = rcsss.hw.FR3(ROBOT_IP, ik)
+            robot_cfg = FR3Config()
+            robot_cfg.controller = IKController.robotics_library
+            robotics_library_tcp_offset = 0.185  # measured from flange to finger tip, automatically applied by the internal controller.
+            robot_cfg.tcp_offset = rcsss.common.Pose(
+                rcsss.common.FrankaHandTCPOffset()
+            ) * rcsss.common.Pose(translation=[0, 0, robotics_library_tcp_offset])
+            gripper_cfg = rcsss.hw.FHConfig()
+            gripper = rcsss.hw.FrankaHand(ROBOT_IP, gripper_cfg)
+            robot.set_parameters(robot_cfg)
+            self.robot = robot
 
         except Exception as e:
             print(f"Error initializing RCSSS components: {e}")
@@ -227,27 +227,29 @@ class RPCServer:
             return {"error": f"Failed to move robot: {str(e)}"}
 
     def get_pose_matrix(self):
-        with self.resource_manager:
-            """Get current robot position"""
-            if self.robot is None:
-                return {"error": "Robot not initialized"}
-            
-            try:
-                    pose_matrix = self.robot.get_cartesian_position().pose_matrix()
-                    return {"pose_matrix": pose_matrix.tolist() if hasattr(pose_matrix, 'tolist') else list(pose_matrix)}
-            except Exception as e:
-                return {"error": f"Failed to get pose matrix: {str(e)}"}
+        """Get current robot position"""
+        if self.robot is None:
+            return {"error": "Robot not initialized"}
+        
+        try:
+                pose_matrix = self.robot.get_cartesian_position().pose_matrix()
+                return {"pose_matrix": pose_matrix.tolist() if hasattr(pose_matrix, 'tolist') else list(pose_matrix)}
+        except Exception as e:
+            return {"error": f"Failed to get pose matrix: {str(e)}"}
             
     def get_cartesian_position(self):
-        with self.resource_manager:
-            """Get current robot position"""
-            if self.robot is None:
-                return {"error": "Robot not initialized"}
-            try:
-                cartesian_position = self.robot.get_cartesian_position()
-                return {"cartesian_position": cartesian_position}
-            except Exception as e:
-                return {"error": f"Failed to get cartesian position: {str(e)}"}
+        if self.robot is None:
+            return {"error": "Robot not initialized"}
+        try:
+            cartesian_position = self.robot.get_cartesian_position()
+            # convert pose to dictionary
+            cartesian_position = {
+                "position": cartesian_position.translation(),
+                "orientation": cartesian_position.rotation_m()
+            }
+            return {"cartesian_position": cartesian_position}
+        except Exception as e:
+            return {"error": f"Failed to get cartesian position: {str(e)}"}
     
     # Desk methods
     def desk_connect(self):
@@ -377,27 +379,36 @@ class RPCServer:
             if isinstance(target_pose, dict):
                 pose = rcsss.common.Pose(
                     translation=target_pose.get('position'),
-                    rotation=target_pose.get('orientation')
+                    rpy_vector=target_pose.get('orientation')
                 )
             else:
                 pose = target_pose
-            
+            print(pose)
             # Set Cartesian position
             self.robot.set_cartesian_position(pose)
             return {"status": "success"}
         except Exception as e:
             return {"error": f"Failed to set Cartesian position: {str(e)}"}
-# Example usage for server:
+
 if __name__ == "__main__":
     # Create server instance
-    server = RPCServer(host='localhost', port=8000)
+    server = RPCServer(host='0.0.0.0', port=8000)
     
-    # Add additional functions if needed
-    def say_hello(name):
-        return f"Hello, {name}!"
-    
-    server.register_function(say_hello)
-    server.register_function(server.get_pose_matrix)
+    # Register simple function
+    server.register_function(lambda name: f"Hello, {name}!", "say_hello")
 
-    # Start server
+    # Safely register get_pose_matrix
+    try:
+        test = server.get_pose_matrix()
+        print(test)
+        if isinstance(test, dict) and "pose_matrix" in test:
+            server.register_function(server.get_pose_matrix)
+            server.register_function(server.set_cartesian_position)
+            server.register_function(server.get_cartesian_position)
+        else:
+            print("Skipping registration of get_pose_matrix: Robot may not be initialized.")
+    except Exception as e:
+        print(f"Skipping get_pose_matrix due to error: {e}")
+
+    # Start server loop
     server.start()
