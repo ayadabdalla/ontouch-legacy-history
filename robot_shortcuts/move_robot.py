@@ -1,5 +1,6 @@
 import logging
 import sys
+import time
 import numpy as np
 import rcsss
 from rcsss._core.hw import FR3Config, IKController
@@ -8,6 +9,8 @@ from rcsss.control.utils import load_creds_fr3_desk
 from rcsss.envs.base import RobotInstance
 from rcsss.envs.factories import get_urdf_path
 from scipy.spatial.transform import Rotation as R
+import glfw
+CONTROL_INCREMENT = 0.01  # Amount to move joints per keypress
 
 # from phantomtouch.overlay_robot import filter_trajectories, normal_up_to_quaternion
 
@@ -24,75 +27,121 @@ logger.addHandler(console_handler)
 
 ROBOT_IP = "192.168.104.1"
 ROBOT_INSTANCE = RobotInstance.HARDWARE
+def key_callback(window, key, scancode, action, mods):
+    """
+    GLFW key callback to interactively control joint positions.
+    """
+    if action != glfw.PRESS and action != glfw.REPEAT:
+        return  # Ignore key releases
 
-
-def filter_trajectories(trajectories):
-    # do exponential average on only the z axis
-    filtered_positions = []
-    filtered_normals = []
-    filtered_thumbs = []
-    for trajectory in trajectories:
-        data = np.load(trajectory)
-        positions = data["positions"]
-        normals = data["normals"]
-        thumbs = data["thumb_vectors"]
-        filtered_z = np.zeros_like(positions[:, 2])
-        # expect the next 2 steps and compare to the actual and if it's too far ignore it
-        indeces = []
-        for i in range(0, len(positions) - 2):
-            filtered_z[i] = 0.8 * positions[i + 2, 2] + 0.2 * positions[i + 1, 2]
-            # Check if the current z is too far from the expected z
-            if abs(positions[i, 2] - filtered_z[i]) > 0.1:
-                # store index of the filtered z
-                indeces.append(i)
-        positions = np.delete(positions, indeces, axis=0)
-        normals = np.delete(normals, indeces, axis=0)
-        thumbs = np.delete(thumbs, indeces, axis=0)
-        print(f"Filtered out: {len(indeces)}")
-        filtered_positions.append(positions)
-        filtered_thumbs.append(thumbs)
-        filtered_normals.append(normals)
-    return filtered_positions, filtered_normals, filtered_thumbs
-
-
-def normal_up_to_quaternion(normal, up=None, eps=1e-6):
-    # Normalize the input normal vector
-    normal = -normal / np.linalg.norm(normal, 2)
-
-    # Set the z-axis as the provided normal vector
-    basis_three = up
-
-    # Calculate a perpendicular vector to the z-axis for the x-axis
-    # basis_one = np.cross(np.array([0, 0, 1]), basis_three)
-    basis_one = normal
-    basis_one = basis_one / np.linalg.norm(basis_one, 2)
-
-    # if basis one is zero vector use x-axis
-    if np.linalg.norm(basis_one, 2) == 0:
-        print("basis one is zero vector")
-        basis_one = np.array([1, 0, 0])
-
-    # Calculate the y-axis as the cross product of the z-axis and x-axis
-    basis_two = np.cross(basis_three, basis_one)
-    basis_two = basis_two / np.linalg.norm(basis_two, 2)
-
-    # Construct the rotation matrix
-    rot = np.vstack((basis_one, basis_two, basis_three)).T
-    return rot
-
-    # # Calculate the quaternion from the rotation matrix using scipy
-    # r = R.from_matrix(rot)
-    # quat = r.as_quat(scalar_first=True)  # Convert rotation matrix to quaternion
-    # # Check if the quaternion is negative
-    # if quat[0] < 0:
-    #     quat = -quat
-    #     print("quaternion is negative")
-    # else:
-    #     print("quaternion is already positive")
-    return rot  # Ensure unit quaternion
+    # Define joint controls
+    if key == glfw.KEY_D: 
+        translation[0]+= CONTROL_INCREMENT
+        robot.set_cartesian_position(
+            rcsss.common.Pose(
+                translation=translation,
+                rotation=robot.get_cartesian_position().rotation_m(),
+            )
+        )
+    elif key == glfw.KEY_A:
+        translation[0] -= CONTROL_INCREMENT
+        robot.set_cartesian_position(
+            rcsss.common.Pose(
+                translation=translation,
+                rotation=robot.get_cartesian_position().rotation_m(),
+            )
+        )
+    elif key == glfw.KEY_W:
+        translation[1] += CONTROL_INCREMENT
+        robot.set_cartesian_position(
+            rcsss.common.Pose(
+                translation=translation,
+                rotation=robot.get_cartesian_position().rotation_m(),
+            )
+        )
+    elif key == glfw.KEY_S:
+        translation[1] -= CONTROL_INCREMENT
+        robot.set_cartesian_position(
+            rcsss.common.Pose(
+                translation=translation,
+                rotation=robot.get_cartesian_position().rotation_m(),
+            )
+        )
+    elif key == glfw.KEY_Q:
+        translation[2] += CONTROL_INCREMENT
+        robot.set_cartesian_position(
+            rcsss.common.Pose(
+                translation=translation,
+                rotation=robot.get_cartesian_position().rotation_m(),
+            )
+        )
+    elif key == glfw.KEY_Z:
+        translation[2] -= CONTROL_INCREMENT
+        robot.set_cartesian_position(
+            rcsss.common.Pose(
+                translation=translation,
+                rotation=robot.get_cartesian_position().rotation_m(),
+            )
+        )
+    elif key == glfw.KEY_T:
+        grip = gripper.get_normalized_width()
+        print(f"grip: {grip}")
+        gripper.set_normalized_width(np.clip(grip + CONTROL_INCREMENT/0.15, 0, 1))
+    elif key == glfw.KEY_R:
+        grip = gripper.get_normalized_width()
+        print(f"grip: {grip}")
+        gripper.set_normalized_width(np.clip(grip - CONTROL_INCREMENT/0.15, 0, 1))
+    # do the same for the rotation
+    elif key == glfw.KEY_I:
+        rotation = robot.get_cartesian_position().rotation_rpy().as_vector()
+        rotation = rcsss.common.Pose(
+            translation=translation,
+            rpy_vector=np.add(rotation, [0, 0, CONTROL_INCREMENT])
+        )
+        robot.set_cartesian_position(rotation)
+    elif key == glfw.KEY_K:
+        rotation = robot.get_cartesian_position().rotation_rpy().as_vector()
+        rotation = rcsss.common.Pose(
+            translation=translation,
+            rpy_vector= np.add(rotation , [0, 0, -CONTROL_INCREMENT])
+        )
+        print(rotation)
+        robot.set_cartesian_position(rotation)
+    elif key == glfw.KEY_J:
+        rotation = robot.get_cartesian_position().rotation_rpy().as_vector()
+        rotation = rcsss.common.Pose(
+            translation=translation,
+            rpy_vector=np.add(rotation,[0, CONTROL_INCREMENT, 0])
+        )
+        robot.set_cartesian_position(rotation)
+    elif key == glfw.KEY_L:
+        rotation = robot.get_cartesian_position().rotation_rpy().as_vector()
+        rotation = rcsss.common.Pose(
+            translation=translation,
+            rpy_vector=np.add(rotation,[0, -CONTROL_INCREMENT, 0])
+        )
+        robot.set_cartesian_position(rotation)
+    elif key == glfw.KEY_U:
+        rotation = robot.get_cartesian_position().rotation_rpy().as_vector()
+        rotation = rcsss.common.Pose(
+            translation=translation,
+            rpy_vector=np.add(rotation,[CONTROL_INCREMENT, 0, 0])
+        )
+        robot.set_cartesian_position(rotation)
+    elif key == glfw.KEY_O:
+        rotation = robot.get_cartesian_position().rotation_rpy().as_vector()
+        rotation = rcsss.common.Pose(
+            translation=translation,
+            rpy_vector= np.add(rotation,[-CONTROL_INCREMENT, 0, 0]),
+        )
+        robot.set_cartesian_position(rotation)
+    
 
 
 def main():
+    # Initialize GLFW
+    if not glfw.init():
+        raise RuntimeError("GLFW initialization failed")
     user, pw = load_creds_fr3_desk()
     logger.info("Initializing FCI...")
     resource_manger = FCI(
@@ -103,6 +152,7 @@ def main():
     )
     logger.info("Initialized FCI, Connecting to robot...")
     with resource_manger:
+        global translation, robot, gripper
         logger.info("Connected to robot.")
         urdf_path = get_urdf_path(
             urdf_path=None, allow_none_if_not_found=False
@@ -115,54 +165,31 @@ def main():
         robot_cfg.tcp_offset = rcsss.common.Pose(
             rcsss.common.FrankaHandTCPOffset()
         ) * rcsss.common.Pose(translation=[0, 0, robotics_library_tcp_offset])
+        gripper_cfg = rcsss.hw.FHConfig()
+        gripper = rcsss.hw.FrankaHand(ROBOT_IP, gripper_cfg)
         robot.set_parameters(robot_cfg)
         logger.info("Robot parameters set.")
 
-        trajectories = [
-            "/home/ayad/ontouch/phantomtouch/phantomdata/trajectories/e0/hand_keypoints_e0_right.npz"
-        ]
-        # trajectories = np.load(trajectory_path)
-        extrinsics = np.load(
-            "/home/ayad/ontouch/calibration/data/orbbec/robotbase_camera_transform_orbbec_fr4.npy"
-        )
-        # filter trajectories
-        positions, rotations, thumbs = filter_trajectories(trajectories)
-        # convert positions to robot base frame
-        positions = positions[0]
-        rotations = rotations[0]
-        thumbs = thumbs[0]
+        # get the current pose
+        current_pose = robot.get_cartesian_position()
+        translation = current_pose.translation()
+        # Create GLFW window
+        window = glfw.create_window(1200, 800, "robot interactive sandbox", None, None)
+        if not window:
+            glfw.terminate()
+            raise RuntimeError("GLFW window creation failed")
 
-        positions = np.concatenate(
-            [positions, np.ones((positions.shape[0], 1))], axis=1
-        )
-        positions = np.dot(extrinsics, positions.T).T
+        glfw.make_context_current(window)
 
-        rotations = np.concatenate(
-            [rotations, np.zeros((rotations.shape[0], 1))], axis=1
-        )
-        rotations = np.dot(extrinsics, rotations.T).T
-        rotations = rotations[:, :3]
+        # Set up GLFW key callback
+        glfw.set_key_callback(window, key_callback)
+        while not glfw.window_should_close(window):
+            # Swap buffers and poll events
+            glfw.swap_buffers(window)
+            glfw.poll_events()
 
-        thumbs = np.concatenate([thumbs, np.zeros((thumbs.shape[0], 1))], axis=1)
-        thumbs = np.dot(extrinsics, thumbs.T).T
-        thumbs = thumbs[:, :3]
-
-        rotation_matrices = []
-        for i in range(rotations.shape[0]):
-            normal = rotations[i]
-            thumb = thumbs[i]
-            rotation_matrix = normal_up_to_quaternion(normal, thumb)
-            rotation_matrices.append(rotation_matrix)
-        for position, rotation_matrix in zip(positions, rotation_matrices):
-            ############## set the robot to the position and orientation
-            # add 10 cm to the z axis
-            position[2] += 0.05
-            pose = rcsss.common.Pose(
-                translation=np.reshape(position[:3], (3, 1)),
-                rotation=rotation_matrix
-            )
-            robot.set_cartesian_position(pose)
-
+    # Cleanup
+    glfw.terminate()
 
 if __name__ == "__main__":
     main()
