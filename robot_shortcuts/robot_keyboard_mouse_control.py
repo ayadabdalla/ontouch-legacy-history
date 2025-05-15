@@ -11,6 +11,7 @@ from scipy.spatial.transform import Rotation as R
 MIN_DEPTH = 20  # mm
 MAX_DEPTH = 10000  # mm
 CONTROL_INCREMENT = 0.01  # Amount to move joints per keypress
+ROTATION_INCREMENT = 0.1  # Amount to rotate joints per keypress
 fx= 1124.38
 fy= 1123.93
 cx= 951.31
@@ -54,7 +55,7 @@ def mouse_callback(window, button, action, mods):
         current_rotation = current_rotation.tolist()
         # Apply extrinsics to translation
         translation = np.dot(extrinsics[:3, :3], translation) + extrinsics[:3, 3]
-        translation[2]+=0.03
+        translation[2]+=0.03 # TODO: have another heurestic for this
         translation = translation.tolist()
         print(f"Transformed translation: {translation}")
         print(robot.call("set_cartesian_position", {
@@ -88,27 +89,25 @@ def key_callback(window, key, scancode, action, mods):
     elif key == glfw.KEY_Z:
         current_translation[2] -= CONTROL_INCREMENT
     elif key == glfw.KEY_I:
-        current_rotation = np.add(current_rotation, [0, 0, CONTROL_INCREMENT])
+        current_rotation = np.add(current_rotation, [0, 0, ROTATION_INCREMENT])
     elif key == glfw.KEY_K:
-        current_rotation = np.add(current_rotation, [0, 0, -CONTROL_INCREMENT])
+        current_rotation = np.add(current_rotation, [0, 0, -ROTATION_INCREMENT])
     elif key == glfw.KEY_J:
-        current_rotation = np.add(current_rotation, [0, CONTROL_INCREMENT, 0])
+        current_rotation = np.add(current_rotation, [0, ROTATION_INCREMENT, 0])
     elif key == glfw.KEY_L:
-        current_rotation = np.add(current_rotation, [0, -CONTROL_INCREMENT, 0])
+        current_rotation = np.add(current_rotation, [0, -ROTATION_INCREMENT, 0])
     elif key == glfw.KEY_U:
-        current_rotation = np.add(current_rotation, [CONTROL_INCREMENT, 0, 0])
+        current_rotation = np.add(current_rotation, [ROTATION_INCREMENT, 0, 0])
     elif key == glfw.KEY_O:
-        current_rotation = np.add(current_rotation, [-CONTROL_INCREMENT, 0, 0])
-    # elif key == glfw.KEY_T:
-    #     grip = gripper.get_normalized_width()
-    #     print(f"grip: {grip}")
-    #     gripper.set_normalized_width(np.clip(grip + CONTROL_INCREMENT / 0.15, 0, 1))
-    #     return
-    # elif key == glfw.KEY_R:
-    #     grip = gripper.get_normalized_width()
-    #     print(f"grip: {grip}")
-    #     gripper.set_normalized_width(np.clip(grip - CONTROL_INCREMENT / 0.15, 0, 1))
-    #     return
+        current_rotation = np.add(current_rotation, [-ROTATION_INCREMENT, 0, 0])
+    elif key == glfw.KEY_T:
+        grip = robot.call("get_gripper_width")["gripper_width"]
+        robot.call("set_gripper_width",float(np.clip(grip + 0.1, 0, 1)))
+        return
+    elif key == glfw.KEY_R:
+        grip = robot.call("get_gripper_width")["gripper_width"]
+        robot.call("set_gripper_width",float(np.clip(grip - 0.1, 0, 1)))
+        return
     else:
         return  # No matching key
 
@@ -214,7 +213,17 @@ def main():
     robot = RPCClient("http://172.29.4.15:8000/RPC2")
     pipeline = setup_pipeline()
     align_filter = AlignFilter(align_to_stream=OBStreamType.COLOR_STREAM)
-    window = initialize_glfw_window()
+    for i in range(10):
+        try:
+            window = initialize_glfw_window()
+            if window is None:
+                print("Failed to create GLFW window. Retrying...")
+                continue
+            else:
+                print("GLFW window created successfully.")
+                break
+        except Exception as e:
+            print(f"Error initializing GLFW window: {e}")
     texture_id = initialize_texture()
 
     try:

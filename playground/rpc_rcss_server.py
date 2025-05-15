@@ -10,7 +10,7 @@ import rcsss
 from rcsss._core.hw import FR3Config, IKController
 from rcsss.control.fr3_desk import FCI, Desk
 from rcsss.control.utils import load_creds_fr3_desk
-from rcsss.envs.factories import default_realsense, get_urdf_path
+from rcsss.envs.factories import get_urdf_path
 
 #TODO: HARD CODED VALUES
 ROBOT_IP = "192.168.104.1"
@@ -54,6 +54,7 @@ class RPCServer:
         self.fci = None
         self.resource_manager = None
         self.realsense = None
+        self.gripper = None
         
         try:
             # Initialize Desk interface
@@ -80,6 +81,7 @@ class RPCServer:
             gripper = rcsss.hw.FrankaHand(ROBOT_IP, gripper_cfg)
             robot.set_parameters(robot_cfg)
             self.robot = robot
+            self.gripper = gripper
 
         except Exception as e:
             print(f"Error initializing RCSSS components: {e}")
@@ -382,7 +384,8 @@ class RPCServer:
                     rpy_vector=target_pose.get('orientation')
                 )
             else:
-                pose = target_pose
+                # return error if target_pose is not a dictionary
+                return {"error": "target_pose must be a dictionary with 'position' and 'orientation' keys"}
             print(pose)
             # Set Cartesian position
             self.robot.set_cartesian_position(pose)
@@ -390,6 +393,33 @@ class RPCServer:
         except Exception as e:
             return {"error": f"Failed to set Cartesian position: {str(e)}"}
 
+    def set_gripper_width(self, width):
+        """Set the gripper width
+        
+        Args:
+            width: Gripper width (0 to 1)
+        """
+        if self.gripper is None:
+            return {"error": "Gripper not initialized"}
+        
+        try:
+            # Set gripper width
+            self.gripper.set_normalized_width(width)
+            return {"status": "success"}
+        except Exception as e:
+            return {"error": f"Failed to set gripper width: {str(e)}"}
+
+    def get_gripper_width(self):
+        """Get the current gripper width"""
+        if self.gripper is None:
+            return {"error": "Gripper not initialized"}
+        
+        try:
+            # Get gripper width
+            width = self.gripper.get_normalized_width()
+            return {"gripper_width": width}
+        except Exception as e:
+            return {"error": f"Failed to get gripper width: {str(e)}"}
 if __name__ == "__main__":
     # Create server instance
     server = RPCServer(host='0.0.0.0', port=8000)
@@ -405,6 +435,8 @@ if __name__ == "__main__":
             server.register_function(server.get_pose_matrix)
             server.register_function(server.set_cartesian_position)
             server.register_function(server.get_cartesian_position)
+            server.register_function(server.set_gripper_width)
+            server.register_function(server.get_gripper_width)
         else:
             print("Skipping registration of get_pose_matrix: Robot may not be initialized.")
     except Exception as e:
