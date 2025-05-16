@@ -10,7 +10,7 @@ from scipy.spatial.transform import Rotation as R
 
 MIN_DEPTH = 20  # mm
 MAX_DEPTH = 10000  # mm
-CONTROL_INCREMENT = 0.01  # Amount to move joints per keypress
+CONTROL_INCREMENT = 0.02  # Amount to move joints per keypress
 ROTATION_INCREMENT = 0.1  # Amount to rotate joints per keypress
 fx= 1124.38
 fy= 1123.93
@@ -55,7 +55,7 @@ def mouse_callback(window, button, action, mods):
         current_rotation = current_rotation.tolist()
         # Apply extrinsics to translation
         translation = np.dot(extrinsics[:3, :3], translation) + extrinsics[:3, 3]
-        translation[2]+=0.03 # TODO: have another heurestic for this
+        # translation[2]+=0.01 # TODO: have another heurestic for this
         translation = translation.tolist()
         print(f"Transformed translation: {translation}")
         print(robot.call("set_cartesian_position", {
@@ -69,9 +69,9 @@ def key_callback(window, key, scancode, action, mods):
     """
     GLFW key callback to interactively control joint positions.
     """
+    print(robot.call("automatic_error_recovery"))
     if action != glfw.PRESS and action != glfw.REPEAT:
         return  # Ignore key releases
-
     current_pose = np.array(robot.call("get_pose_matrix")['pose_matrix'])
     current_translation = current_pose[:3,3]
     rotation = current_pose[:3, :3]
@@ -102,11 +102,19 @@ def key_callback(window, key, scancode, action, mods):
         current_rotation = np.add(current_rotation, [-ROTATION_INCREMENT, 0, 0])
     elif key == glfw.KEY_T:
         grip = robot.call("get_gripper_width")["gripper_width"]
-        robot.call("set_gripper_width",float(np.clip(grip + 0.1, 0, 1)))
+        print(grip)
+        print(robot.call("set_gripper_width",float(np.clip(grip + 0.2, 0, 1))))
         return
     elif key == glfw.KEY_R:
         grip = robot.call("get_gripper_width")["gripper_width"]
-        robot.call("set_gripper_width",float(np.clip(grip - 0.1, 0, 1)))
+        print(grip)
+        print(robot.call("set_gripper_width",float(np.clip(grip - 0.2, 0, 1))))
+        return
+    elif key == glfw.KEY_G:
+        print(robot.call("set_guiding_mode", True))
+        return
+    elif key == glfw.KEY_H:
+        print(robot.call("set_guiding_mode", False))
         return
     else:
         return  # No matching key
@@ -114,10 +122,13 @@ def key_callback(window, key, scancode, action, mods):
     # convert arrays to lists
     current_translation = current_translation.tolist()
     current_rotation = current_rotation.tolist()
-    print(robot.call("set_cartesian_position", {
-        "position": current_translation,
-        "orientation": current_rotation
-    }))
+    if np.all(np.abs(robot.call("get_robot_state")["joint_velocity"]) < 0.002):
+        print(robot.call("set_cartesian_position", {
+            "position": current_translation,
+            "orientation": current_rotation
+        }))
+    else:
+        print("Robot is still moving, please wait for it to stop before sending new commands.")
 
 def initialize_glfw_window(width=1920, height=1080, title="robot interactive sandbox"):
     if not glfw.init():

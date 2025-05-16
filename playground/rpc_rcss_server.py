@@ -201,16 +201,17 @@ class RPCServer:
         
         try:
             # Get current state from robot
-            state = self.robot.get_state()
+            joint_velocity = self.robot.get_joint_velocity()
             
             # Convert to serializable format
             serializable_state = {
-                "joint_positions": state.q.tolist() if hasattr(state.q, 'tolist') else list(state.q),
-                "joint_velocities": state.dq.tolist() if hasattr(state.dq, 'tolist') else list(state.dq),
-                "tcp_pose": {
-                    "position": state.x.translation.tolist() if hasattr(state.x.translation, 'tolist') else list(state.x.translation),
-                    "orientation": state.x.rotation.as_quat().tolist() if hasattr(state.x.rotation.as_quat(), 'tolist') else list(state.x.rotation.as_quat())
-                }
+                # "joint_positions": state.q.tolist() if hasattr(state.q, 'tolist') else list(state.q),
+                # "joint_velocities": state.dq.tolist() if hasattr(state.dq, 'tolist') else list(state.dq),
+                # "tcp_pose": {
+                #     "position": state.x.translation.tolist() if hasattr(state.x.translation, 'tolist') else list(state.x.translation),
+                #     "orientation": state.x.rotation.as_quat().tolist() if hasattr(state.x.rotation.as_quat(), 'tolist') else list(state.x.rotation.as_quat())
+                # }
+                "joint_velocity":joint_velocity.tolist() if hasattr(joint_velocity, 'tolist') else list(joint_velocity),
             }
             return serializable_state
         except Exception as e:
@@ -420,6 +421,35 @@ class RPCServer:
             return {"gripper_width": width}
         except Exception as e:
             return {"error": f"Failed to get gripper width: {str(e)}"}
+        
+    def set_guiding_mode(self, mode):
+        """Set the guiding mode of the robot
+        
+        Args:
+            mode: Guiding mode (0 for disabled, 1 for enabled)
+        """
+        if self.robot is None:
+            return {"error": "Robot not initialized"}
+        
+        try:
+            # Set guiding mode
+            print(self.robot.set_guiding_mode(mode))
+            return {"status": "success"}
+        except Exception as e:
+            return {"error": f"Failed to set guiding mode: {str(e)}"}
+        
+    def automatic_error_recovery(self):
+        """Perform automatic error recovery"""
+        if self.robot is None:
+            return {"error": "Robot not initialized"}
+        
+        try:
+            # Perform automatic error recovery
+            self.robot.automatic_error_recovery()
+            return {"status": "success"}
+        except Exception as e:
+            return {"error": f"Failed to perform automatic error recovery: {str(e)}"}
+
 if __name__ == "__main__":
     # Create server instance
     server = RPCServer(host='0.0.0.0', port=8000)
@@ -437,6 +467,9 @@ if __name__ == "__main__":
             server.register_function(server.get_cartesian_position)
             server.register_function(server.set_gripper_width)
             server.register_function(server.get_gripper_width)
+            server.register_function(server.set_guiding_mode)
+            server.register_function(server.automatic_error_recovery)
+            server.register_function(server.get_robot_state)
         else:
             print("Skipping registration of get_pose_matrix: Robot may not be initialized.")
     except Exception as e:
