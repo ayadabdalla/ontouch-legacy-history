@@ -9,15 +9,12 @@ from pyorbbecsdk import AlignFilter, Config, OBSensorType, OBStreamType, Pipelin
 from utils.orbbec_utils import frame_to_bgr_image
 from scipy.spatial.transform import Rotation as R
 from digit_interface import DigitHandler,Digit
+import time
 
 MIN_DEPTH = 20  # mm
 MAX_DEPTH = 10000  # mm
 CONTROL_INCREMENT = 0.02  # Amount to move joints per keypress
 ROTATION_INCREMENT = 0.1  # Amount to rotate joints per keypress
-# # initialize lists for storing recordings
-# digit_frames = []
-# rgb_frames = []
-# robot_poses = []
 
 # camera intrinsics
 fx= 1124.38
@@ -30,6 +27,9 @@ extrinsics = np.array([[-0.03704623734200401, -0.9991748636603652, -0.0166483671
  [-0.9992803240078048, 0.03717572248106788, -0.007536558157928927, -0.19401345904144687],
  [0.008149254546099802, 0.016357184577470783, -0.9998330021373778, 1.2010664435328204],
  [0, 0, 0, 1]])
+
+# Recording lists
+recordings = {'timestamps': [], 'robot_poses': [], 'gripper_widths': [], 'digit1_frames': [], 'digit2_frames': [], 'color_images': [], 'depth_data': [], 'metadata': {}}
 
 def initialize_digit(serial: str):
     """
@@ -261,13 +261,15 @@ def signal_handler(sig, frame):
     #set guiding mode to true
     if robot is not None:
         robot.call("set_guiding_mode", True)
+    # Save recordings
+    print("Saving recordings...")
+    np.savez_compressed("recordings.npz", **recordings)
     print("Cleanup finished. Exiting gracefully.")
     sys.exit(0)
 
 def main():
 
     global robot, depth_data, digitone, digittwo
-    # global digit_frames, rgb_frames, robot_poses
     robot = RPCClient("http://172.29.4.15:8000/RPC2")
     pipeline = setup_pipeline()
     align_filter = AlignFilter(align_to_stream=OBStreamType.COLOR_STREAM)
@@ -297,13 +299,23 @@ def main():
 
             glfw.swap_buffers(window)
             glfw.poll_events()
-            # stream digit frames
-            # digitone.set_intensity_rgb(0, 0, 15)
-            current_frame = digitone.get_frame()
-            cv2.imshow("Digit 1", current_frame)
-            # digittwo.set_intensity_rgb(15, 0, 0)
-            current_frame = digittwo.get_frame()
-            cv2.imshow("Digit 2", current_frame)
+            
+            # Continuous recording (5 lines added)
+            recordings['metadata']['end_time'] = time.time()
+            recordings['metadata']['duration'] = recordings['metadata']['end_time'] - recordings['metadata']['start_time']
+            recordings['metadata']['total_frames'] = len(recordings['timestamps'])
+            filename = f"recording_{recordings['metadata']['session_id']}.npz"
+            recordings['timestamps'].append(time.time())
+            recordings['robot_poses'].append(robot.call("get_pose_matrix")['pose_matrix'])
+            recordings['gripper_widths'].append(robot.call("get_gripper_width")["gripper_width"])
+            recordings['digit1_frames'].append(digitone.get_frame())
+            recordings['digit2_frames'].append(digittwo.get_frame())
+            recordings['color_images'].append(color_image)
+            recordings['depth_data'].append(depth_data)
+            
+            # Display digit frames
+            cv2.imshow("Digit 1", recordings['digit1_frames'][-1])
+            cv2.imshow("Digit 2", recordings['digit2_frames'][-1])
             cv2.waitKey(1)
     except KeyboardInterrupt:
         pass
@@ -311,14 +323,9 @@ def main():
         pipeline.stop()
         glfw.terminate()
         cv2.destroyAllWindows()
-
-    # store recordings
-    # np.savez_compressed(
-    #     "recordings.npz",
-    #     digit_frames=digit_frames,
-    #     rgb_frames=rgb_frames,
-    #     robot_poses=robot_poses
-    # )
+        # Save recordings on exit
+        print("Saving recordings...")
+        np.savez_compressed(filename, **recordings)
 
 if __name__ == "__main__":
     signal.signal(signal.SIGINT, signal_handler)
