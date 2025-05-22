@@ -38,7 +38,27 @@ class RPCServer:
         
         # Register methods for accessing RCSSS functionality
         self._register_rcsss_methods()
-        
+
+    def _reinitialize_rcsss(self):
+        # Get URDF path
+        urdf_path = get_urdf_path(
+            urdf_path=None, allow_none_if_not_found=False
+        )
+        ik = rcsss.common.IK(urdf_path)
+        robot = rcsss.hw.FR3(ROBOT_IP, ik)
+        robot_cfg = FR3Config()
+        robot_cfg.controller = IKController.robotics_library
+        robotics_library_tcp_offset = 0.185  # measured from flange to finger tip, automatically applied by the internal controller.
+        robot_cfg.tcp_offset = rcsss.common.Pose(
+            rcsss.common.FrankaHandTCPOffset()
+        ) * rcsss.common.Pose(translation=[0, 0, robotics_library_tcp_offset])
+        gripper_cfg = rcsss.hw.FHConfig()
+        gripper = rcsss.hw.FrankaHand(ROBOT_IP, gripper_cfg)
+        robot.set_parameters(robot_cfg)
+        self.robot = robot
+        self.gripper = gripper   
+        return robot, gripper
+    
     def _initialize_rcsss(self):
         """Initialize RCSSS components"""
         # Initialize with None first
@@ -97,6 +117,9 @@ class RPCServer:
                 self.register_function(self.set_guiding_mode)
                 self.register_function(self.automatic_error_recovery)
                 self.register_function(self.get_joint_velocity)
+                self.register_function(self.gripper_close)
+                self.register_function(self.gripper_open)
+                self.register_function(self.home_robot)
             else:
                 print("Skipping registration of get_pose_matrix: Robot may not be initialized.")
         except Exception as e:
@@ -177,12 +200,9 @@ class RPCServer:
                     rpy_vector=target_pose.get('orientation')
                 )
             else:
-                # return error if target_pose is not a dictionary
                 return {"error": "target_pose must be a dictionary with 'position' and 'orientation' keys"}
-            print(pose)
             # Set Cartesian position
             self.robot.set_cartesian_position(pose)
-            return {"status": "success"}
         except Exception as e:
             return {"error": f"Failed to set Cartesian position: {str(e)}"}
 
@@ -201,6 +221,30 @@ class RPCServer:
             return {"status": "success"}
         except Exception as e:
             return {"error": f"Failed to set gripper width: {str(e)}"}
+    
+    def gripper_close(self):
+        """Close the gripper"""
+        if self.gripper is None:
+            return {"error": "Gripper not initialized"}
+        
+        try:
+            # Close gripper
+            self.gripper.grasp()
+            return {"status": "success"}
+        except Exception as e:
+            return {"error": f"Failed to close gripper: {str(e)}"}
+    
+    def gripper_open(self):
+        """Open the gripper"""
+        if self.gripper is None:
+            return {"error": "Gripper not initialized"}
+        
+        try:
+            # Open gripper
+            self.gripper.open()
+            return {"status": "success"}
+        except Exception as e:
+            return {"error": f"Failed to open gripper: {str(e)}"}
 
     def get_gripper_width(self):
         """Get the current gripper width"""
@@ -225,8 +269,14 @@ class RPCServer:
         
         try:
             # Set guiding mode
-            print(self.robot.set_guiding_mode(mode))
-            return {"status": "success"}
+            if mode:
+                self.fci.__exit__()
+                print(self.robot.set_guiding_mode(mode))
+                return {"status": "success - guiding mode enabled"}
+            else:
+                self.fci.__enter__()
+                self.robot,self.gripper=self._reinitialize_rcsss()
+                return {"status": "success - fci re-entered"}
         except Exception as e:
             return {"error": f"Failed to set guiding mode: {str(e)}"}
         
@@ -241,6 +291,18 @@ class RPCServer:
             return {"status": "success"}
         except Exception as e:
             return {"error": f"Failed to perform automatic error recovery: {str(e)}"}
+    
+    def home_robot(self):
+        """Move the robot to home position"""
+        if self.robot is None:
+            return {"error": "Robot not initialized"}
+        
+        try:
+            # Move robot to home position
+            self.robot.move_home()
+            return {"status": "success"}
+        except Exception as e:
+            return {"error": f"Failed to move robot to home position: {str(e)}"}
 
 if __name__ == "__main__":
     # Create server instance

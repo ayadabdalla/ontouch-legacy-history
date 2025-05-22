@@ -1,3 +1,5 @@
+import signal
+import sys
 import cv2
 import glfw
 import numpy as np
@@ -6,20 +8,37 @@ from playground.rpc_client import RPCClient
 from pyorbbecsdk import AlignFilter, Config, OBSensorType, OBStreamType, Pipeline
 from utils.orbbec_utils import frame_to_bgr_image
 from scipy.spatial.transform import Rotation as R
-
+from digit_interface import DigitHandler,Digit
 
 MIN_DEPTH = 20  # mm
 MAX_DEPTH = 10000  # mm
 CONTROL_INCREMENT = 0.02  # Amount to move joints per keypress
 ROTATION_INCREMENT = 0.1  # Amount to rotate joints per keypress
+# # initialize lists for storing recordings
+# digit_frames = []
+# rgb_frames = []
+# robot_poses = []
+
+# camera intrinsics
 fx= 1124.38
 fy= 1123.93
 cx= 951.31
 cy= 543.694
+
+# camera extrinsics
 extrinsics = np.array([[-0.03704623734200401, -0.9991748636603652, -0.016648367129863853, 0.600499526933282],
  [-0.9992803240078048, 0.03717572248106788, -0.007536558157928927, -0.19401345904144687],
  [0.008149254546099802, 0.016357184577470783, -0.9998330021373778, 1.2010664435328204],
  [0, 0, 0, 1]])
+
+def initialize_digit(serial: str):
+    """
+    Initialize the Digit device with the given serial number.
+    """
+    digit = Digit(serial)
+    digit.connect()
+    return digit
+
 
 def mouse_callback(window, button, action, mods):
     """
@@ -55,7 +74,6 @@ def mouse_callback(window, button, action, mods):
         current_rotation = current_rotation.tolist()
         # Apply extrinsics to translation
         translation = np.dot(extrinsics[:3, :3], translation) + extrinsics[:3, 3]
-        # translation[2]+=0.01 # TODO: have another heurestic for this
         translation = translation.tolist()
         print(f"Transformed translation: {translation}")
         print(robot.call("set_cartesian_position", {
@@ -92,9 +110,9 @@ def key_callback(window, key, scancode, action, mods):
         current_rotation = np.add(current_rotation, [0, 0, ROTATION_INCREMENT])
     elif key == glfw.KEY_K:
         current_rotation = np.add(current_rotation, [0, 0, -ROTATION_INCREMENT])
-    elif key == glfw.KEY_J:
-        current_rotation = np.add(current_rotation, [0, ROTATION_INCREMENT, 0])
     elif key == glfw.KEY_L:
+        current_rotation = np.add(current_rotation, [0, ROTATION_INCREMENT, 0])
+    elif key == glfw.KEY_J:
         current_rotation = np.add(current_rotation, [0, -ROTATION_INCREMENT, 0])
     elif key == glfw.KEY_U:
         current_rotation = np.add(current_rotation, [ROTATION_INCREMENT, 0, 0])
@@ -116,13 +134,31 @@ def key_callback(window, key, scancode, action, mods):
     elif key == glfw.KEY_H:
         print(robot.call("set_guiding_mode", False))
         return
+    elif key == glfw.KEY_B:
+        print(robot.call("gripper_open"))
+        # for i in range(100):
+        #     digit.set_intensity_rgb(0, 0, 15)
+        #     current_frame = digit.get_frame()
+            # cv2.imshow("Gripper is opening", current_frame)
+            # cv2.waitKey(1)
+        return
+    elif key == glfw.KEY_N:
+        print(robot.call("gripper_close"))
+        # for i in range(100):
+        #     digit.set_intensity_rgb(15, 0, 0)
+        #     current_frame = digit.get_frame()
+            # cv2.imshow("Gripper is closing", current_frame)
+            # cv2.waitKey(1)
+        return
+    elif key == glfw.KEY_ESCAPE:
+        print(robot.call("home_robot"))
     else:
         return  # No matching key
 
     # convert arrays to lists
     current_translation = current_translation.tolist()
     current_rotation = current_rotation.tolist()
-    if np.all(np.abs(robot.call("get_robot_state")["joint_velocity"]) < 0.002):
+    if np.all(np.abs(robot.call("get_joint_velocity")["joint_velocity"]) < 0.002):
         print(robot.call("set_cartesian_position", {
             "position": current_translation,
             "orientation": current_rotation
@@ -131,12 +167,15 @@ def key_callback(window, key, scancode, action, mods):
         print("Robot is still moving, please wait for it to stop before sending new commands.")
 
 def initialize_glfw_window(width=1920, height=1080, title="robot interactive sandbox"):
+    print("Initializing GLFW window...")
     if not glfw.init():
         raise RuntimeError("GLFW initialization failed")
+    print("creating GLFW window...")
     window = glfw.create_window(width, height, title, None, None)
     if not window:
         glfw.terminate()
         raise RuntimeError("GLFW window creation failed")
+    print("GLFW window created successfully")
     glfw.make_context_current(window)
     glfw.set_key_callback(window, key_callback)
     glfw.set_mouse_button_callback(window, mouse_callback)
@@ -216,14 +255,24 @@ def process_frames(pipeline, align_filter):
 
     return color_image, depth_data
 
-
+def signal_handler(sig, frame):
+    print("\nCtrl+C detected! Performing cleanup...")
+    # Add your custom cleanup code here
+    #set guiding mode to true
+    if robot is not None:
+        robot.call("set_guiding_mode", True)
+    print("Cleanup finished. Exiting gracefully.")
+    sys.exit(0)
 
 def main():
 
-    global robot, depth_data
+    global robot, depth_data, digitone, digittwo
+    # global digit_frames, rgb_frames, robot_poses
     robot = RPCClient("http://172.29.4.15:8000/RPC2")
     pipeline = setup_pipeline()
     align_filter = AlignFilter(align_to_stream=OBStreamType.COLOR_STREAM)
+    digitone = initialize_digit("D20866")
+    digittwo = initialize_digit("D20955")
     for i in range(10):
         try:
             window = initialize_glfw_window()
@@ -248,6 +297,14 @@ def main():
 
             glfw.swap_buffers(window)
             glfw.poll_events()
+            # stream digit frames
+            # digitone.set_intensity_rgb(0, 0, 15)
+            current_frame = digitone.get_frame()
+            cv2.imshow("Digit 1", current_frame)
+            # digittwo.set_intensity_rgb(15, 0, 0)
+            current_frame = digittwo.get_frame()
+            cv2.imshow("Digit 2", current_frame)
+            cv2.waitKey(1)
     except KeyboardInterrupt:
         pass
     finally:
@@ -255,6 +312,14 @@ def main():
         glfw.terminate()
         cv2.destroyAllWindows()
 
+    # store recordings
+    # np.savez_compressed(
+    #     "recordings.npz",
+    #     digit_frames=digit_frames,
+    #     rgb_frames=rgb_frames,
+    #     robot_poses=robot_poses
+    # )
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGINT, signal_handler)
     main()
