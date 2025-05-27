@@ -29,7 +29,7 @@ extrinsics = np.array([[-0.03704623734200401, -0.9991748636603652, -0.0166483671
  [0, 0, 0, 1]])
 
 # Recording lists
-recordings = {'timestamps': [], 'robot_poses': [], 'gripper_widths': [], 'digit1_frames': [], 'digit2_frames': [], 'color_images': [], 'depth_data': [], 'metadata': {}}
+recordings = {'timestamps': [], 'robot_poses': [], 'gripper_widths': [], 'digit1_frames': [], 'digit2_frames': [], 'color_images': [], 'depth_data': [], 'metadata': {}, 'gripper_state': []}
 
 def initialize_digit(serial: str):
     """
@@ -129,13 +129,17 @@ def key_callback(window, key, scancode, action, mods):
         print(robot.call("set_gripper_width",float(np.clip(grip - 0.2, 0, 1))))
         return
     elif key == glfw.KEY_G:
-        print(robot.call("set_guiding_mode", True))
-        return
+        try:
+            print(robot.call("set_guiding_mode", True))
+        except Exception as e:
+            print(f"Error setting guiding mode: {e}")
+            return
     elif key == glfw.KEY_H:
         print(robot.call("set_guiding_mode", False))
         return
     elif key == glfw.KEY_B:
         print(robot.call("gripper_open"))
+        gripper_state = True
         # for i in range(100):
         #     digit.set_intensity_rgb(0, 0, 15)
         #     current_frame = digit.get_frame()
@@ -144,6 +148,7 @@ def key_callback(window, key, scancode, action, mods):
         return
     elif key == glfw.KEY_N:
         print(robot.call("gripper_close"))
+        gripper_state = False
         # for i in range(100):
         #     digit.set_intensity_rgb(15, 0, 0)
         #     current_frame = digit.get_frame()
@@ -234,9 +239,12 @@ def setup_pipeline():
 
 def process_frames(pipeline, align_filter):
     frames = pipeline.wait_for_frames(1000)
-    if not frames:
-        return None, None
 
+    while not frames:
+        frames = pipeline.wait_for_frames(1000)
+        if not frames:
+            print("No frames received, retrying...")
+            continue
     frames = align_filter.process(frames).as_frame_set()
     color_frame = frames.get_color_frame()
     depth_frame = frames.get_depth_frame()
@@ -269,7 +277,8 @@ def signal_handler(sig, frame):
 
 def main():
 
-    global robot, depth_data, digitone, digittwo
+    global robot, depth_data, digitone, digittwo, gripper_State
+    gripper_state = True
     robot = RPCClient("http://172.29.4.15:8000/RPC2")
     pipeline = setup_pipeline()
     align_filter = AlignFilter(align_to_stream=OBStreamType.COLOR_STREAM)
@@ -301,10 +310,8 @@ def main():
             glfw.poll_events()
             
             # Continuous recording (5 lines added)
-            recordings['metadata']['end_time'] = time.time()
-            recordings['metadata']['duration'] = recordings['metadata']['end_time'] - recordings['metadata']['start_time']
             recordings['metadata']['total_frames'] = len(recordings['timestamps'])
-            filename = f"recording_{recordings['metadata']['session_id']}.npz"
+            filename = f"recording_{recordings['metadata']}.npz"
             recordings['timestamps'].append(time.time())
             recordings['robot_poses'].append(robot.call("get_pose_matrix")['pose_matrix'])
             recordings['gripper_widths'].append(robot.call("get_gripper_width")["gripper_width"])
@@ -312,6 +319,7 @@ def main():
             recordings['digit2_frames'].append(digittwo.get_frame())
             recordings['color_images'].append(color_image)
             recordings['depth_data'].append(depth_data)
+            recordings['gripper_state'].append(gripper_state)
             
             # Display digit frames
             cv2.imshow("Digit 1", recordings['digit1_frames'][-1])
@@ -324,8 +332,11 @@ def main():
         glfw.terminate()
         cv2.destroyAllWindows()
         # Save recordings on exit
-        print("Saving recordings...")
-        np.savez_compressed(filename, **recordings)
+        if not recordings:
+            print("No recordings to save.")
+        else:
+            print("Saving recordings...")
+            np.savez_compressed(filename, **recordings)
 
 if __name__ == "__main__":
     signal.signal(signal.SIGINT, signal_handler)

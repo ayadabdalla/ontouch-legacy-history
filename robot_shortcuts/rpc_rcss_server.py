@@ -1,4 +1,5 @@
 # RPC SERVER with RCSSS modules
+import sys
 import xmlrpc.server
 
 # Import rcsss modules
@@ -86,6 +87,8 @@ class RPCServer:
             self.fci.__enter__()
             ik = rcsss.common.IK(urdf_path)
             robot = rcsss.hw.FR3(ROBOT_IP, ik)
+            if robot is None:
+                raise ValueError("Failed to initialize robot. Check connection and configuration.")
             robot_cfg = FR3Config()
             robot_cfg.controller = IKController.robotics_library
             robotics_library_tcp_offset = 0.185  # measured from flange to finger tip, automatically applied by the internal controller.
@@ -270,7 +273,7 @@ class RPCServer:
         try:
             # Set guiding mode
             if mode:
-                self.fci.__exit__()
+                self.desk.enable_guiding_mode()
                 print(self.robot.set_guiding_mode(mode))
                 return {"status": "success - guiding mode enabled"}
             else:
@@ -304,8 +307,31 @@ class RPCServer:
         except Exception as e:
             return {"error": f"Failed to move robot to home position: {str(e)}"}
 
+
+import signal
+import sys
+
 if __name__ == "__main__":
     # Create server instance
     server = RPCServer(host='0.0.0.0', port=8000)
+
+    # Define signal handler
+    def signal_handler(sig, frame):
+        print("\nCtrl+C detected! Performing cleanup...")
+        # Add your custom cleanup code here
+        if server.robot is not None:
+            try:
+                server.fci.__exit__()
+                server.robot.set_guiding_mode(True)
+            except Exception as e:
+                print(f"Error setting guiding mode during cleanup: {e}")
+        print("Cleanup finished. Exiting gracefully.")
+        sys.exit(0)
+
+    # Register signal handler for graceful shutdown
+    signal.signal(signal.SIGINT, signal_handler)
+    signal.signal(signal.SIGTERM, signal_handler)
+
     # Start server loop
     server.start()
+
