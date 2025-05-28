@@ -31,14 +31,14 @@ except ImportError:
     print("Error: pyrealsense2 not installed. Please install with: pip install pyrealsense2")
     sys.exit(1)
 
-WORLD_to_ROBOTFOUR = rt2hom(np.eye(3), [0.42, 0, 0])
+WORLD_to_ROBOTFOUR = rt2hom(np.eye(3), [0.4, 0, 0])
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
 logger.addHandler(logging.StreamHandler())
 
 # constants
-POSE_IN_WORLD = [0, 0, 0.2, 1]
+POSE_IN_WORLD = [0, 0, 0.12, 1]
 user = "Abdullah"  # Consider using environment variables for credentials
 pw = '"5MrZ_ve?CK>,L4'
 repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -105,6 +105,8 @@ class RealSenseRecorder:
             
             # Get device info from the active profile
             device = profile.get_device()
+            sensor = device.query_sensors()[0]  # Assuming the first sensor is the one we want
+            sensor.set_option(rs.option.exposure, 33000)  # lower bound helps in some cases
             actual_serial = device.get_info(rs.camera_info.serial_number)
             device_name = device.get_info(rs.camera_info.name)
             firmware_version = device.get_info(rs.camera_info.firmware_version)
@@ -128,7 +130,7 @@ class RealSenseRecorder:
             logger.info(f"Color intrinsics: {self.color_intrinsics}")
             
             # Warm up the camera
-            for _ in range(10):
+            for _ in range(50):
                 self.pipeline.wait_for_frames()
                 
             return True
@@ -257,12 +259,11 @@ if __name__ == "__main__":
 
         # Generate trajectory
         orns = generate_step_orientation(
-            roll=np.pi, tilt_angle=np.pi / 4, angular_step=0.05
+            roll=3.14, tilt_angle=np.pi / 4, angular_step=0.05
         )
         poses = generate_step_pos(
-            POSE_IN_WORLD, r=0.03, pos_initial_angle=0, steps_nu=len(orns), disturbance_step=None
+            POSE_IN_WORLD, r=0.08, pos_initial_angle=0, steps_nu=len(orns), disturbance_step=None
         )
-        print(f"Generated {len(poses)} poses and {len(orns)} orientations")
         
         if len(poses) == len(orns) * 7:  # generated poses have controlled noise
             orns = np.repeat(orns, 7, axis=0)
@@ -294,50 +295,55 @@ if __name__ == "__main__":
         for j, (pose_in_world, orn) in enumerate(views_in_world):
             logger.info(f"Progress: {j+1}/{total_poses}")
             pose_in_robot = WORLD_to_ROBOTFOUR.dot(pose_in_world)
-            
             try:
                 # Move robot to target pose
                 current_translation = np.array(robot.call("get_pose_matrix")['pose_matrix'])[:3, 3]
                 current_rotation = np.array(robot.call("get_pose_matrix")['pose_matrix'])[:3, :3]
 
-                if np.all(np.abs(robot.call("get_joint_velocity")["joint_velocity"]) < 0.002):
-                    print(robot.call("set_cartesian_position", {
+                if np.all(np.abs(robot.call("get_joint_velocity")["joint_velocity"]) < 0.01):
+                    move_success=robot.call("set_cartesian_position", {
                         "position": pose_in_robot[:3].tolist(),
                         "orientation": orn[:3].tolist(),
-                    }))
+                    })
+                    print(move_success)
                 else:
                     print("Robot is still moving, please wait for it to stop before sending new commands.")
 
                 # Get current robot pose for verification
                 current_pose_matrix = np.array(robot.call("get_pose_matrix")['pose_matrix'])
                 
-                # Capture RGBD data
-                logger.info(f"Capturing RGBD data at pose {j+1}")
-                color_image, depth_image = camera.capture_rgbd()
-                if color_image is not None and depth_image is not None:
-                    # Prepare pose information
-                    pose_info = {
-                        "pose_in_world": pose_in_world,
-                        "orientation": orn,
-                        "pose_in_robot": pose_in_robot,
-                        "robot_cartesian_pose": {
-                            "translation": current_pose_matrix[:3, 3].tolist(),
-                            "rotation_matrix": current_pose_matrix[:3, :3].tolist()
-                        }
-                    }
-                    
-                    # Save RGBD data
-                    if camera.save_rgbd_data(color_image, depth_image, pose_info, output_dir, j):
-                        successful_captures += 1
-                    else:
-                        logger.warning(f"Failed to save RGBD data for pose {j+1}")
-                else:
-                    logger.warning(f"Failed to capture RGBD data at pose {j+1}")
-                
             except Exception as e:
                 logger.error(f"Error at pose {j+1}: {e}")
-                print(robot.call("automatic_error_recovery"))
+                print("automatic error recovery",robot.call("automatic_error_recovery"))
                 continue
+            if  isinstance(move_success,dict) and "error" in move_success:
+                logger.error(f"Failed to move robot to pose {j+1}: {move_success['error']}")
+                continue
+
+            # Capture RGBD data
+            logger.info(f"Capturing RGBD data at pose {j+1}")
+            color_image, depth_image = camera.capture_rgbd()
+            if color_image is not None and depth_image is not None:
+                # Prepare pose information
+                pose_info = {
+                    "pose_in_world": pose_in_world,
+                    "orientation": orn,
+                    "pose_in_robot": pose_in_robot,
+                    "robot_cartesian_pose": {
+                        "translation": current_pose_matrix[:3, 3].tolist(),
+                        "rotation_matrix": current_pose_matrix[:3, :3].tolist()
+                    }
+                }
+                
+                # Save RGBD data
+                if camera.save_rgbd_data(color_image, depth_image, pose_info, output_dir, j):
+                    successful_captures += 1
+                else:
+                    logger.warning(f"Failed to save RGBD data for pose {j+1}")
+            else:
+                logger.warning(f"Failed to capture RGBD data at pose {j+1}")
+            print("position in robot",pose_in_robot)
+            print("orientation in robot", orn)
 
         # Save final statistics
         final_stats = {

@@ -118,8 +118,8 @@ def generate_step_pos(
         # no disturbances
         pos_array.append(
             [
-                pos[0] + r * np.cos(pos_angle),
-                pos[1] - r * np.sin(pos_angle),
+                pos[0] - r * np.cos(pos_angle),
+                pos[1] + r * np.sin(pos_angle),
                 pos[2],
                 1,
             ]
