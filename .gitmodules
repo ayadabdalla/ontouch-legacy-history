@@ -1,3 +1,9 @@
 [submodule "robot-control-stack"]
 	path = robot-control-stack
 	url = git@github.com:utn-mi/robot-control-stack.git
+[submodule "digit-interface"]
+	path = digit-interface
+	url = https://github.com/ayadabdalla/digit-interface
+[submodule "pyorbbecsdk"]
+    path = pyorbbecsdk
+    url = https://github.com/ayadabdalla/pyorbbecsdk
