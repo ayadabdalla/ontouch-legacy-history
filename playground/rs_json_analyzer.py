@@ -113,8 +113,21 @@ def convert_images_to_point_clouds(depth_images, color_images=None):
         pcds.append(pcd)
         # transform the point cloud to the robot frame first to the hand and then to the robot
         pcd.transform(h_T_c)  # Assuming h_T_c is defined globally or passed as an argument
-        pcd.transform(robot_cartesian_poses[i])
-
+        # construct 4 * 4 transformation matrix from the robot_cartesian_poses
+        translation = robot_cartesian_poses[i]['translation']
+        rotation = robot_cartesian_poses[i]['rotation_matrix']
+        transform = np.eye(4)
+        transform[:3, :3] = rotation
+        transform[:3, 3] = translation
+        pcd.transform(transform)
+        # # only zs that are less than 12 centimeters and greater than 0
+        # points = np.asarray(pcd.points)
+        # mask = (np.logical_and(points[:, 2] < 0.12, points[:, 2] > 0))
+        # pcd.points = o3d.utility.Vector3dVector(points[mask])
+        # colors = np.asarray(pcd.colors)
+        # # only keep colors where z is less than 12 centimeters
+        # pcd.colors = o3d.utility.Vector3dVector(colors[mask])
+        # visualize the point cloud
 
     return pcds
 
@@ -134,7 +147,7 @@ def visualize_point_cloud(pcd):
 if __name__ == "__main__":
 
     global h_T_c, robot_cartesian_poses
-    directory_path =f"/home/epon04yc/ontouch/rgbd_data/scan_20250528_153210"
+    directory_path =f"/home/epon04yc/ontouch/playground/utn_cup/scan_20250529_201711"
     camera_in_hand_transform = "/home/epon04yc/ontouch/calibration/data/d405_hand_mounted/hand_camera_transform_d405_hand_mounted_fr4.npy"
     h_T_c = np.load(camera_in_hand_transform)
     print(h_T_c.shape)
@@ -162,8 +175,8 @@ if __name__ == "__main__":
     # convert to numpy array
     robot_cartesian_poses = np.array(robot_cartesian_poses)
     print(robot_cartesian_poses.shape)
-    depth_dir = "/home/epon04yc/ontouch/rgbd_data/scan_20250528_153210/depth"
-    color_dir = "/home/epon04yc/ontouch/rgbd_data/scan_20250528_153210/rgb"
+    depth_dir = "/home/epon04yc/ontouch/playground/utn_cup/scan_20250529_201711/depth"
+    color_dir = "/home/epon04yc/ontouch/playground/utn_cup/scan_20250529_201711/rgb"
     depth_images, color_images, depth_paths, color_paths = load_images_from_directory(depth_dir, color_dir)
 
     # load the depth and color images from the paths

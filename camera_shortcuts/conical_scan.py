@@ -13,16 +13,8 @@ from utils.robot import (
     ROBOT_IP,
     generate_step_orientation,
     generate_step_pos,
-    wait_until_stable_joint_velocities,
 )
-from utils.transformations import eulertoquat, rt2hom
-
-# Import rcsss modules
-import rcsss
-from rcsss._core.hw import FR3Config, IKController
-from rcsss.control.fr3_desk import FCI, Desk
-from rcsss.control.utils import load_creds_fr3_desk
-from rcsss.envs.factories import get_urdf_path
+from utils.transformations import rt2hom
 
 # Import RealSense
 try:
@@ -42,6 +34,7 @@ POSE_IN_WORLD = [0, 0, 0.12, 1]
 user = "Abdullah"  # Consider using environment variables for credentials
 pw = '"5MrZ_ve?CK>,L4'
 repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+scan_object = "utn_cup"
 
 # RealSense configuration
 REALSENSE_WIDTH = 640
@@ -232,7 +225,7 @@ class RealSenseRecorder:
 def create_output_directory():
     """Create output directory with timestamp"""
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    output_dir = os.path.join(repo_dir, "rgbd_data", f"scan_{timestamp}")
+    output_dir = os.path.join(repo_dir, scan_object, f"scan_{timestamp}")
     os.makedirs(output_dir, exist_ok=True)
     logger.info(f"Created output directory: {output_dir}")
     return output_dir
