@@ -123,6 +123,7 @@ class RPCServer:
                 self.register_function(self.gripper_close)
                 self.register_function(self.gripper_open)
                 self.register_function(self.home_robot)
+                self.register_function(self.get_joint_position)
             else:
                 print("Skipping registration of get_pose_matrix: Robot may not be initialized.")
         except Exception as e:
@@ -160,6 +161,23 @@ class RPCServer:
             return serializable_state
         except Exception as e:
             return {"error": f"Failed to get joint velocities: {str(e)}"}
+        
+    def get_joint_position(self):
+        """Get current joint positions"""
+        if self.robot is None:
+            return {"error": "Robot not initialized"}
+        
+        try:
+            # Get current state from robot
+            joint_positions = self.robot.get_joint_position()
+            
+            # Convert to serializable format
+            serializable_state = {
+                "joint_positions": joint_positions.tolist() if hasattr(joint_positions, 'tolist') else list(joint_positions),
+            }
+            return serializable_state
+        except Exception as e:
+            return {"error": f"Failed to get joint positions: {str(e)}"}
 
     def get_pose_matrix(self):
         """Get current robot position"""
@@ -179,10 +197,10 @@ class RPCServer:
             cartesian_position = self.robot.get_cartesian_position()
             # convert pose to dictionary
             cartesian_position = {
-                "position": cartesian_position.translation(),
-                "orientation": cartesian_position.rotation_m()
+                "position": cartesian_position.translation().tolist(),
+                "orientation": cartesian_position.rotation_m().tolist()
             }
-            return {"cartesian_position": cartesian_position}
+            return cartesian_position
         except Exception as e:
             return {"error": f"Failed to get cartesian position: {str(e)}"}
 
