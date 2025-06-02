@@ -1,7 +1,7 @@
 import cv2
 import numpy as np
 
-collection_set = np.load("/home/epon04yc/ontouch/robot_shortcuts/recording_{'total_frames': 522}.npz", allow_pickle=True)
+collection_set = np.load("/home/epon04yc/ontouch/robot_shortcuts/recording_1748873509.npz", allow_pickle=True)
 
 # for key in collection_set.files:
 #     print(f"Key: {key}, Type: {type(collection_set[key])}, Shape: {getattr(collection_set[key], 'shape', 'N/A')}")
@@ -52,14 +52,16 @@ grips = collection_set["gripper_widths"]
 gripper_states = collection_set["gripper_state"]
 images = collection_set["color_images"]
 digit2_frames = collection_set["digit2_frames"]
+
 # round to int
 import matplotlib.pyplot as plt
 i=0
 for frame,frame2, grip,image in zip(digit1_frames,digit2_frames,grips,images):
-    if grip<0.9:
-        if i>0:
-            cv2.destroyAllWindows()
-        cv2.imshow(f"Gripper state:{grip}", image)
+    if grip<0.89:
+        # if i>0:
+        #     cv2.destroyAllWindows()
+        cv2.imshow(f"full visual information", image)
+        print(f"Gripper Width: {grip}")
         cv2.imshow(f"Digit 1 Frame", frame)
         cv2.imshow(f"Digit 2 Frame", frame2)
         if cv2.waitKey(0) & 0xFF == ord('q'):
