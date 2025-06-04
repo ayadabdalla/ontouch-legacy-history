@@ -29,8 +29,8 @@ class StaticObjectReconstructor:
                  depth_range: Tuple[float, float] = (0.1, 2.0),
                  voxel_size: float = 0.005,
                  use_icp: bool = True,
-                 icp_threshold: float = 0.02,
-                 icp_max_iterations: int = 50):
+                 icp_threshold: float = 0.001,
+                 icp_max_iterations: int = 100):
         """
         Initialize the reconstructor.
         
@@ -63,6 +63,7 @@ class StaticObjectReconstructor:
         self.combined_pcd = None
         self.mesh = None
         self.icp_transformations = []
+        self.full_pcds = []  # Store full point clouds before masking
         
     def load_json(self, file_path: str) -> Dict[str, Any]:
         """Load a JSON file and return its content."""
@@ -103,7 +104,8 @@ class StaticObjectReconstructor:
     def depth_to_pointcloud(self, 
                            depth_image: np.ndarray,
                            color_image: Optional[np.ndarray] = None,
-                           mask_image: Optional[np.ndarray] = None) -> o3d.geometry.PointCloud:
+                           mask_image: Optional[np.ndarray] = None,
+                           apply_mask: bool = True) -> o3d.geometry.PointCloud:
         """
         Convert depth image to point cloud in camera coordinate frame.
         
@@ -111,6 +113,7 @@ class StaticObjectReconstructor:
             depth_image: Depth image in meters
             color_image: RGB color image (optional)
             mask_image: Binary mask image (optional)
+            apply_mask: Whether to apply the mask (False for full point clouds)
             
         Returns:
             Point cloud in camera frame
@@ -123,14 +126,16 @@ class StaticObjectReconstructor:
         
         # Apply depth range filter
         z = depth_image.copy()
-        
-        # Apply mask if provided
-        if mask_image is not None:
-            mask = mask_image > 0
-            z = np.where(mask, z, 0)
-            
-        # Apply depth range filter
         valid_mask = (z > self.depth_range[0]) & (z < self.depth_range[1])
+
+        # apply a bilateral filter to smooth depth image
+        z = cv2.bilateralFilter(z.astype(np.float32), d=9, sigmaColor=0.2, sigmaSpace=0.2)
+        
+        # Apply mask if provided and requested
+        if mask_image is not None and apply_mask:
+            mask = mask_image > 0
+            valid_mask = valid_mask & mask
+            
         z = np.where(valid_mask, z, 0)
         
         # Compute 3D coordinates in camera frame
@@ -252,7 +257,7 @@ class StaticObjectReconstructor:
         print(f"Average orientation alignment with center: {avg_alignment:.3f} (1.0 = perfect)")
         
         return center, radius
-    
+
     def apply_icp_registration(self, reference_idx: int = 0) -> List[np.ndarray]:
         """
         Apply ICP registration to align point clouds more precisely.
@@ -263,15 +268,19 @@ class StaticObjectReconstructor:
         Returns:
             List of transformation matrices applied by ICP
         """
-        if not self.point_clouds:
-            raise ValueError("No point clouds loaded")
+        if not self.full_pcds:  # Use full point clouds for ICP
+            raise ValueError("No point clouds loaded for ICP registration")
             
-        print("\n=== APPLYING ICP REGISTRATION ===")
+        print("\n=== APPLYING ICP REGISTRATION (on full point clouds) ===")
         
-        if reference_idx >= len(self.point_clouds):
+        if reference_idx >= len(self.full_pcds):
             reference_idx = 0
             
-        reference_pcd = self.point_clouds[reference_idx]
+        reference_pcd = self.full_pcds[reference_idx]
+        reference_pcd.estimate_normals(
+            search_param=o3d.geometry.KDTreeSearchParamHybrid(radius=0.02, max_nn=30)
+        )
+
         self.icp_transformations = []
         aligned_pcds = []
         
@@ -281,55 +290,106 @@ class StaticObjectReconstructor:
         
         print(f"Using point cloud {reference_idx} as reference ({len(reference_pcd.points)} points)")
         
-        for i, pcd in enumerate(self.point_clouds):
+        # Prepare reference point cloud for ICP
+        if len(reference_pcd.points) > 10000:
+            reference_down = reference_pcd.voxel_down_sample(voxel_size=self.voxel_size * 3)
+        else:
+            reference_down = reference_pcd.voxel_down_sample(voxel_size=self.voxel_size * 2)
+        
+        reference_down.estimate_normals(
+            search_param=o3d.geometry.KDTreeSearchParamHybrid(radius=0.02, max_nn=30)
+        )
+        reference_down.orient_normals_consistent_tangent_plane(k=10)
+        
+        for i, pcd in enumerate(self.full_pcds):
             if i == reference_idx:
                 continue
-                
+
             print(f"Aligning point cloud {i} ({len(pcd.points)} points)...")
             
-            # Downsample for faster ICP
-            source_down = pcd.voxel_down_sample(voxel_size=self.voxel_size * 2)
-            target_down = reference_pcd.voxel_down_sample(voxel_size=self.voxel_size * 2)
+            pcd.estimate_normals(
+                search_param=o3d.geometry.KDTreeSearchParamHybrid(radius=0.02, max_nn=30)
+            )
+            source_pcd = o3d.geometry.PointCloud()
+            source_pcd.points = pcd.points
+            source_pcd.colors = pcd.colors if pcd.has_colors() else None
+            source_pcd.normals = pcd.normals if pcd.has_normals() else None
+
+            # Downsample source point cloud
+            if len(source_pcd.points) > 10000:
+                source_down = source_pcd.voxel_down_sample(voxel_size=self.voxel_size * 3)
+            else:
+                source_down = source_pcd.voxel_down_sample(voxel_size=self.voxel_size * 2)
             
-            # Estimate normals for better ICP
-            source_down.estimate_normals()
-            target_down.estimate_normals()
+            # Estimate normals for source
+            source_down.estimate_normals(
+                search_param=o3d.geometry.KDTreeSearchParamHybrid(radius=0.02, max_nn=30)
+            )
+            source_down.orient_normals_consistent_tangent_plane(k=10)
             
-            # Initial alignment using point-to-point ICP
-            reg_p2p = o3d.pipelines.registration.registration_icp(
-                source_down, target_down, self.icp_threshold,
-                np.eye(4),
+            # Multi-scale ICP approach
+            transformation = np.eye(4)
+            
+            # Coarse alignment with larger threshold
+            coarse_threshold = self.icp_threshold * 5
+            print(f"  Coarse ICP (threshold: {coarse_threshold:.4f})...")
+            
+            reg_coarse = o3d.pipelines.registration.registration_icp(
+                source_down, reference_down, coarse_threshold,
+                transformation,
                 o3d.pipelines.registration.TransformationEstimationPointToPoint(),
                 o3d.pipelines.registration.ICPConvergenceCriteria(
-                    max_iteration=self.icp_max_iterations
+                    relative_fitness=1e-8,
+                    relative_rmse=1e-8,
+                    max_iteration=30
                 )
             )
             
-            # Refine with point-to-plane ICP
-            reg_p2l = o3d.pipelines.registration.registration_icp(
-                source_down, target_down, self.icp_threshold,
-                reg_p2p.transformation,
-                o3d.pipelines.registration.TransformationEstimationPointToPlane(),
-                o3d.pipelines.registration.ICPConvergenceCriteria(
-                    max_iteration=self.icp_max_iterations
-                )
-            )
+            transformation = reg_coarse.transformation
+            print(f"    Fitness: {reg_coarse.fitness:.4f}, RMSE: {reg_coarse.inlier_rmse:.6f}")
             
-            transformation = reg_p2l.transformation
-            self.icp_transformations.append(transformation)
+            # Fine alignment with point-to-plane ICP
+            # print(f"  Fine ICP (threshold: {self.icp_threshold:.4f})...")
             
-            # Apply transformation to original point cloud
-            aligned_pcd = pcd.transform(transformation)
+            # reg_fine = o3d.pipelines.registration.registration_icp(
+            #     source_down, reference_down, self.icp_threshold,
+            #     transformation,
+            #     o3d.pipelines.registration.TransformationEstimationPointToPlane(),
+            #     o3d.pipelines.registration.ICPConvergenceCriteria(
+            #         relative_fitness=1e-8,
+            #         relative_rmse=1e-8,
+            #         max_iteration=self.icp_max_iterations
+            #     )
+            # )
+            
+            # final_transformation = reg_fine.transformation
+            
+            # # Validate transformation quality
+            # if reg_fine.fitness < 0.1:  # Poor alignment
+            #     print(f"  Warning: Poor ICP fitness ({reg_fine.fitness:.4f}). Using identity transform.")
+            #     final_transformation = np.eye(4)
+            
+            # # Check for extreme transformations
+            # translation_norm = np.linalg.norm(final_transformation[:3, 3])
+            # if translation_norm > 0.5:  # Adjust threshold based on your object size
+            #     print(f"  Warning: Large translation ({translation_norm:.4f}m). Using identity transform.")
+            #     final_transformation = np.eye(4)
+            
+            # self.icp_transformations.append(final_transformation)
+            
+            # # Apply transformation to original point cloud
+            # aligned_pcd = source_pcd.transform(final_transformation)
+            aligned_pcd = source_pcd.transform(transformation)
             aligned_pcds.append(aligned_pcd)
             
-            print(f"  ICP fitness: {reg_p2l.fitness:.4f}, RMSE: {reg_p2l.inlier_rmse:.6f}")
+            # print(f"  Final fitness: {reg_fine.fitness:.4f}, RMSE: {reg_fine.inlier_rmse:.6f}")
             
         # Update point clouds with aligned versions
-        self.point_clouds = aligned_pcds
+        self.full_pcds = aligned_pcds
         
-        print(f"ICP registration completed for {len(self.point_clouds)} point clouds")
+        print(f"ICP registration completed for {len(self.full_pcds)} point clouds")
         return self.icp_transformations
-    
+
     def create_mesh(self, 
                    method: str = "poisson",
                    poisson_depth: int = 9,
@@ -568,7 +628,8 @@ class StaticObjectReconstructor:
         depth_files = sorted([f for f in os.listdir(depth_dir) if f.endswith(".png")])
         print(f"Found {len(depth_files)} depth images")
         
-        # Process each viewpoint
+        # Process each viewpoint - first create full point clouds without masking
+        self.full_pcds = []
         self.point_clouds = []
         
         for i, filename in enumerate(depth_files):
@@ -592,21 +653,27 @@ class StaticObjectReconstructor:
             if color_image is None:
                 print(f"Warning: Failed to load color image for {filename}")
                 
-            # Convert to point cloud in camera frame
-            pcd_camera = self.depth_to_pointcloud(depth_image, color_image, mask_image)
+            # Convert to point cloud in camera frame (without masking first)
+            pcd_camera_full = self.depth_to_pointcloud(depth_image, color_image, mask_image, apply_mask=False)
             
-            if len(pcd_camera.points) == 0:
+            if len(pcd_camera_full.points) == 0:
                 print(f"Warning: Empty point cloud for image {i}")
                 continue
                 
             # Transform to robot frame
-            pcd_robot = self.transform_to_robot_frame(pcd_camera, self.robot_poses[i])
-            self.point_clouds.append(pcd_robot)
+            pcd_robot_full = self.transform_to_robot_frame(pcd_camera_full, self.robot_poses[i])
+            self.full_pcds.append(pcd_robot_full)
+            
+            # Now create masked point cloud for final reconstruction
+            pcd_camera = self.depth_to_pointcloud(depth_image, color_image, mask_image, apply_mask=True)
+            if len(pcd_camera.points) > 0:
+                pcd_robot = self.transform_to_robot_frame(pcd_camera, self.robot_poses[i])
+                self.point_clouds.append(pcd_robot)
             
             if (i + 1) % 8 == 0:
                 print(f"Processed {i + 1}/{len(depth_files)} images")
         
-        print(f"Successfully loaded {len(self.point_clouds)} point clouds")
+        print(f"Successfully loaded {len(self.full_pcds)} full point clouds and {len(self.point_clouds)} masked point clouds")
     
     def reconstruct(self, apply_filtering: bool = True, create_mesh: bool = True) -> o3d.geometry.PointCloud:
         """
@@ -619,21 +686,35 @@ class StaticObjectReconstructor:
         Returns:
             Combined point cloud
         """
-        if not self.point_clouds:
+        if not self.point_clouds or not self.full_pcds:
             raise ValueError("No point clouds loaded. Call load_dataset() first.")
             
         print("\n=== RECONSTRUCTING 3D MODEL ===")
         
-        # Apply ICP registration if enabled
-        if self.use_icp and len(self.point_clouds) > 1:
+        # Apply ICP registration on full point clouds if enabled
+        if self.use_icp and len(self.full_pcds) > 1:
             self.apply_icp_registration()
+            
+            # Apply the same transformations to the masked point clouds
+            if len(self.icp_transformations) == len(self.point_clouds):
+                for i, (pcd, transform) in enumerate(zip(self.point_clouds, self.icp_transformations)):
+                    if i == 0:  # Skip reference point cloud
+                        continue
+                    self.point_clouds[i] = pcd.transform(transform)
         
-        # Combine all point clouds
+        # Combine all masked point clouds
         self.combined_pcd = o3d.geometry.PointCloud()
+
+        # Apply outlier removal per pcd before combining
         for pcd in self.point_clouds:
+            # Remove radius outlier
+            # pcd, _ = pcd.remove_radius_outlier(nb_points=20, radius=self.voxel_size * 2)
+            # pcd, _ = pcd.remove_statistical_outlier(nb_neighbors=50, std_ratio=1.0)
+            # Remove duplicated points
+            # pcd = pcd.remove_duplicated_points()
             self.combined_pcd += pcd
             
-        print(f"Combined point cloud: {len(self.combined_pcd.points)} points")
+        # print(f"Combined point cloud: {len(self.combined_pcd.points)} points")
         
         if apply_filtering:
             # Apply voxel filtering
@@ -646,7 +727,12 @@ class StaticObjectReconstructor:
             # Remove statistical outliers
             print("Removing statistical outliers...")
             self.combined_pcd, outlier_indices = self.combined_pcd.remove_statistical_outlier(
-                nb_neighbors=20, std_ratio=2.0)
+                nb_neighbors=50, std_ratio=1.0)
+            # Remove radius outliers
+            self.combined_pcd, outlier_indices = self.combined_pcd.remove_radius_outlier(
+                nb_points=50, radius=self.voxel_size * 3        
+            )
+
             print(f"Removed {len(outlier_indices)} outlier points")
         
         print(f"Final point cloud: {len(self.combined_pcd.points)} points")
@@ -803,21 +889,19 @@ class StaticObjectReconstructor:
         }
         
         return stats
-
-
+    
 # Example usage
 if __name__ == "__main__":
     # Load camera-to-hand transform
     camera_transform_path = "/home/epon04yc/ontouch/calibration/data/d405_hand_mounted/hand_T_camera_transform_d405_hand_mounted_fr4.npy"
     camera_to_hand = np.load(camera_transform_path)
-    
-    # Initialize reconstructor with ICP enabled
+        # Initialize reconstructor with ICP enabled
     reconstructor = StaticObjectReconstructor(
         camera_to_hand_transform=camera_to_hand,
         depth_range=(0.07, 0.5),
-        voxel_size=0.005,
+        voxel_size=0.002,
         use_icp=False,
-        icp_threshold=0.02
+        icp_threshold=0.05
     )
     
     # Load dataset
@@ -831,7 +915,7 @@ if __name__ == "__main__":
     # reconstructor.visualize_coordinate_frames()
     
     # Reconstruct 3D model with mesh generation
-    reconstruction = reconstructor.reconstruct(apply_filtering=True, create_mesh=True)
+    reconstruction = reconstructor.reconstruct(apply_filtering=True, create_mesh=False)
     
     # Enhance mesh quality (optional)
     # reconstructor.enhance_mesh_quality(subdivision_iterations=1, smoothing_iterations=2)
