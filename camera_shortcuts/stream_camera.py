@@ -16,6 +16,7 @@ logger.addHandler(logging.StreamHandler())
 #     "wrist_2": "243522070385"
 # }
 all_cameras={"D405": "218622278131"}
+all_cameras={"D435": "244222071045"}
 camera_set = default_realsense(all_cameras)
 camera_set.start()
 print(camera_set.camera_names)

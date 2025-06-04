@@ -1,3 +1,4 @@
+import os
 import signal
 import sys
 import cv2
@@ -526,6 +527,9 @@ class RobotInteractiveController:
         )
         
         try:
+            experiment_dir = "recordings/utn_cup_pick_and_place"
+            os.makedirs(experiment_dir, exist_ok=True)
+            filename = os.path.join(experiment_dir, filename)
             np.savez_compressed(filename, **self.recordings)
             print(f"Recordings saved to {filename}")
         except Exception as e:

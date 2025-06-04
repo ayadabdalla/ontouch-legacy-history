@@ -1,7 +1,7 @@
 import cv2
 import numpy as np
 
-collection_set = np.load("/home/epon04yc/ontouch/robot_shortcuts/recording_1748873509.npz", allow_pickle=True)
+collection_set = np.load("/home/epon04yc/ontouch/robot_shortcuts/recordings/utn_cup_pick_and_place/recording_1749027975.npz", allow_pickle=True)
 
 # for key in collection_set.files:
 #     print(f"Key: {key}, Type: {type(collection_set[key])}, Shape: {getattr(collection_set[key], 'shape', 'N/A')}")
@@ -47,25 +47,42 @@ collection_set = np.load("/home/epon04yc/ontouch/robot_shortcuts/recording_17488
 #             print("Unexpected shape for digit1_frames.")
 
 # display all digit1_frames
-digit1_frames = collection_set["digit1_frames"]
+# digit1_frames = collection_set["digit1_frames"]
 grips = collection_set["gripper_widths"]
 gripper_states = collection_set["gripper_state"]
 images = collection_set["color_images"]
-digit2_frames = collection_set["digit2_frames"]
+# digit2_frames = collection_set["digit2_frames"]
 
+# create an rgb directory
+import os
+if not os.path.exists("/home/epon04yc/ontouch/robot_shortcuts/recordings/utn_cup_pick_and_place/recording_1749027975/rgb_frames_closed"):
+    os.makedirs("/home/epon04yc/ontouch/robot_shortcuts/recordings/utn_cup_pick_and_place/recording_1749027975/rgb_frames_closed")
+# #create a directory for digit1 frames
+# if not os.path.exists("/home/epon04yc/ontouch/robot_shortcuts/recordings/utn_cup_pick_and_place/recording_1749027975/digit1_frames"):
+#     os.makedirs("/home/epon04yc/ontouch/robot_shortcuts/recordings/utn_cup_pick_and_place/recording_1749027975/digit1_frames")
+# #create a directory for digit2 frames
+# if not os.path.exists("/home/epon04yc/ontouch/robot_shortcuts/recordings/utn_cup_pick_and_place/recording_1749027975/digit2_frames"):
+#     os.makedirs("/home/epon04yc/ontouch/robot_shortcuts/recordings/utn_cup_pick_and_place/recording_1749027975/digit2_frames") 
 # round to int
 import matplotlib.pyplot as plt
 i=0
-for frame,frame2, grip,image in zip(digit1_frames,digit2_frames,grips,images):
-    if grip<0.89:
+# for frame,frame2, grip,image in zip(digit1_frames,digit2_frames,grips,images):
+for grip, image in zip(grips, images):
+    if grip>=0.89:
         # if i>0:
         #     cv2.destroyAllWindows()
-        cv2.imshow(f"full visual information", image)
-        print(f"Gripper Width: {grip}")
-        cv2.imshow(f"Digit 1 Frame", frame)
-        cv2.imshow(f"Digit 2 Frame", frame2)
-        if cv2.waitKey(0) & 0xFF == ord('q'):
-            break
-    i+=1
+        # cv2.imshow(f"full visual information", image)
+        # print(f"Gripper Width: {grip}")
+        # cv2.imshow(f"Digit 1 Frame", frame)
+        # cv2.imshow(f"Digit 2 Frame", frame2)
+        # if cv2.waitKey(0) & 0xFF == ord('q'):
+        #     break
+        # save the image
+        cv2.imwrite(f"/home/epon04yc/ontouch/robot_shortcuts/recordings/utn_cup_pick_and_place/recording_1749027975/rgb_frames_closed/frame_{i}.png", image)
+        # #save the digit1 frame
+        # cv2.imwrite(f"/home/epon04yc/ontouch/robot_shortcuts/recordings/utn_cup_pick_and_place/recording_1749027975/digit1_frames/frame_{i}.png", frame)
+        # #save the digit2 frame
+        # cv2.imwrite(f"/home/epon04yc/ontouch/robot_shortcuts/recordings/utn_cup_pick_and_place/recording_1749027975/digit2_frames/frame_{i}.png", frame2)
+        i+=1
 cv2.destroyAllWindows()
 
