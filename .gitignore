@@ -8,3 +8,4 @@ phantomtouch
 *.raw
 *.npz
 *.mp4
+data/

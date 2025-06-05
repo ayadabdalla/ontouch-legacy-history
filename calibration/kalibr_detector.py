@@ -1,11 +1,8 @@
 #!/usr/bin/env python
-
+import sys
 import time
 import cv2
 import numpy as np
-from rcsss._core.hw import FR3Config, IKController
-from rcsss.control.fr3_desk import Desk
-from rcsss.envs.utils import get_urdf_path
 import yaml
 import os
 from omegaconf import OmegaConf
@@ -14,8 +11,19 @@ from pyorbbecsdk import OBError
 from pyorbbecsdk import OBSensorType, OBFormat
 from pyorbbecsdk import Pipeline, FrameSet
 from pyorbbecsdk import VideoStreamProfile
+from playground.rpc_client import RPCClient
+try:
+    import pyrealsense2 as rs
+except ImportError:
+    print("Error: pyrealsense2 not installed. Please install with: pip install pyrealsense2")
+    sys.exit(1)
+import logging
 
-def get_image_from_stream(pipeline, i=0):
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.DEBUG)
+logger.addHandler(logging.StreamHandler())
+
+def get_image_from_stream_orbbec(pipeline, i=0):
     if i == 0:
         frames: FrameSet = pipeline.wait_for_frames(5000)
         # skip first 10 frames for stability
@@ -32,9 +40,28 @@ def get_image_from_stream(pipeline, i=0):
     color_image = color_image.reshape((1080, 1920, 3))
     color_image = cv2.cvtColor(color_image, cv2.COLOR_RGB2BGR)
     return color_image
-def initialize_stream():
+
+def get_image_from_stream_rs(pipeline, i=0):
     """
-    Initialize the Orbbec stream and return the pipeline object.
+    Get an image from the RealSense camera stream.
+    Args:
+        pipeline: The RealSense pipeline object.
+        i: Frame index (not used in this implementation).
+    Returns:
+        color_image: The color image from the camera.
+    """
+    frames = pipeline.wait_for_frames()
+    if frames is None:
+        return None
+    color_frame = frames.get_color_frame()
+    if color_frame is None:
+        return None
+    color_image = np.asanyarray(color_frame.get_data())
+    return color_image
+
+def initialize_stream_orbbec():
+    """
+    Initialize the camera stream and return the pipeline object.
     """
     config = Config()
     pipeline = Pipeline()
@@ -56,6 +83,23 @@ def initialize_stream():
     print("stream started")
     return pipeline
 
+def initialize_stream_realsense():
+    """
+    Initialize the RealSense camera stream and return the pipeline object.
+    """
+    pipeline = rs.pipeline()
+    config = rs.config()
+
+    config.enable_stream(rs.stream.color, 1920, 1080, rs.format.bgr8, 30)
+    config.enable_stream(rs.stream.depth, 640, 480, rs.format.z16, 30)
+    profile=pipeline.start(config)
+    # Get device info from the active profile
+    device = profile.get_device()
+    sensor = device.query_sensors()[0]  # Assuming the first sensor is the one we want
+    sensor.set_option(rs.option.exposure, 33000)
+    sensor.set_option(rs.option.gain, 64)
+    print("RealSense stream started")
+    return pipeline
 
 class KalibrDetector:
     """
@@ -383,123 +427,119 @@ class KalibrDetector:
 
 
 def main():
-    r_ip = "192.168.104.1"
-    import rcsss.control.fr3_desk
 
-    with Desk(
-        hostname=r_ip, username="Abdullah", password='"5MrZ_ve?CK>,L4'
-    ).guiding_mode(hostname=r_ip, username="Abdullah", password='"5MrZ_ve?CK>,L4'):
-        print("Connected to robot.")
-        urdf_path = get_urdf_path(
-            urdf_path=None, allow_none_if_not_found=False
-        )  # get urdf from site packages if not provided
-        ik = rcsss.common.IK(urdf_path)
-        robot = rcsss.hw.FR3(r_ip, ik)
-        robot_cfg = FR3Config()
-        robot_cfg.controller = IKController.robotics_library
-        robotics_library_tcp_offset = 0.185  # measured from flange to finger tip, automatically applied by the internal controller.
-        robot_cfg.tcp_offset = rcsss.common.Pose(
-            rcsss.common.FrankaHandTCPOffset()
-        ) * rcsss.common.Pose(translation=[0, 0, robotics_library_tcp_offset])
-        robot.set_parameters(robot_cfg)
+    # Initialize robot connection
+    print("Connecting to robot...")
+    robot_url = "http://172.29.4.15:8000/RPC2"
+    robot = RPCClient(robot_url)
 
-        previous_timestamp = 0
-        args = OmegaConf.load("conf/kalibr.yaml")
-        # Initialize target parameters from args
-        target_params = {}
-        if args.target_type == "aprilgrid":
-            if args.cols:
-                target_params["tagCols"] = args.cols
-            if args.rows:
-                target_params["tagRows"] = args.rows
-            if args.size:
-                target_params["tagSize"] = args.size
-            if args.tag_spacing:
-                target_params["tagSpacing"] = args.tag_spacing
+    print("Connected to robot.")
 
-        # construct camera matrix from fx, fy, cx and cy
-        camera_matrix = np.array(
-            [[args.fx, 0, args.cx], [0, args.fy, args.cy], [0, 0, 1]], dtype=np.float32
-        )
-        dist_coeffs = np.array([args.k1, args.k2, args.p1, args.p2], dtype=np.float32)
-        # Create detector
-        detector = KalibrDetector(
-            args.target_type,
-            target_params if target_params else None,
-            camera_matrix=camera_matrix,
-            dist_coeffs=dist_coeffs,
-        )
-        print(f"Detector initialized with target type: {args.target_type}")
-        # Export configuration to YAML
-        detector.export_to_kalibr_yaml(args.output_yaml)
+    previous_timestamp = 0
+    args = OmegaConf.load("conf/kalibr.yaml")
+    # Initialize target parameters from args
+    target_params = {}
+    if args.target_type == "aprilgrid":
+        if args.cols:
+            target_params["tagCols"] = args.cols
+        if args.rows:
+            target_params["tagRows"] = args.rows
+        if args.size:
+            target_params["tagSize"] = args.size
+        if args.tag_spacing:
+            target_params["tagSpacing"] = args.tag_spacing
 
-        # Get image from the Orbbec stream
-        pipeline = initialize_stream()
-        for i in range(100000):
-            # record robot poses
-            cv2.waitKey(1)
-            print(f"Processing frame {i}")
-            image = get_image_from_stream(pipeline, i)
-            if image is None:
-                print("Error: Failed to retrieve image from Orbbec stream")
-                return
+    # construct camera matrix from fx, fy, cx and cy
+    camera_matrix = np.array(
+        [[args.fx, 0, args.cx], [0, args.fy, args.cy], [0, 0, 1]], dtype=np.float32
+    )
+    dist_coeffs = np.array([args.k1, args.k2, args.p1, args.p2], dtype=np.float32)
+    # Create detector
+    detector = KalibrDetector(
+        args.target_type,
+        target_params if target_params else None,
+        camera_matrix=camera_matrix,
+        dist_coeffs=dist_coeffs,
+    )
+    print(f"Detector initialized with target type: {args.target_type}")
+    # Export configuration to YAML
+    detector.export_to_kalibr_yaml(args.output_yaml)
 
-            # Detect targets
-            detected, corners, ids = detector.detect(image)
+    # Get image from the camera stream
+    # pipeline = initialize_stream_orbbec()
+    pipeline = initialize_stream_realsense()
+    print(robot.call("set_guiding_mode", True))
 
-            if detected:
-                print(f"Target detected with {len(corners)} corners")
+    for i in range(100000):
+        # record robot poses
+        cv2.waitKey(1)
+        print(f"Processing frame {i}")
+        image = get_image_from_stream_rs(pipeline, i)
+        cv2.imshow("Image", image)
+        cv2.waitKey(0)
+        if image is None:
+            print("Error: Failed to retrieve image from camera stream")
+            return
 
-                # Draw detections
-                result = detector.draw_detections(image, corners, ids)
+        # Detect targets
+        detected, corners, ids = detector.detect(image)
 
-                # Estimate pose if camera matrix is available
-                if camera_matrix is not None:
-                    success, rvec, tvec, transformation_matrix = detector.pose_estimation(
-                        corners, ids, image, i
-                    )
-                    if success:
-                        print("Pose estimation successful")
-                        print("Translation vector (camera to board):")
-                        print(tvec)
-                        print("Rotation vector (camera to board):")
-                        print(rvec)
-                        print("Transformation matrix (camera to board):")
-                        print(transformation_matrix)
+        if detected:
+            print(f"Target detected with {len(corners)} corners")
 
-                        # Draw pose axes
-                        result = detector.draw_pose_axes(result, rvec, tvec)
-                        # get timestamp
-                        timestamp = int(time.time()*100)
-                        # Save transformation matrix to file
-                        if timestamp - previous_timestamp >= 1:
-                            try:
-                                pose = robot.get_cartesian_position().pose_matrix()
-                            except Exception as e:
-                                print(f"Error getting robot pose: {e}")
-                                continue
-                            np.save(
-                                os.path.splitext(args.input)[0]
-                                + f"_transform_{timestamp}.npy",
-                                transformation_matrix,
-                            )
-                            directory = "data/orbbec/"
-                            np.save(f"{directory}/pose_{int(timestamp)}.npy",pose, allow_pickle=True)
-                        previous_timestamp = timestamp
-                        # Save result
-                        output_path = os.path.splitext(args.input)[0] + f"_detected_{i}.png"
-                        cv2.imwrite(output_path, result)
-                        print(f"Detection result saved to {output_path}")
-                    else:
-                        print("Pose estimation failed")
+            # Draw detections
+            result = detector.draw_detections(image, corners, ids)
 
-                if args.show:
-                    cv2.imshow("Detection Result", result)
-                    cv2.waitKey(0)
-                    cv2.destroyAllWindows()
+            # Estimate pose if camera matrix is available
+            if camera_matrix is not None:
+                success, rvec, tvec, transformation_matrix = detector.pose_estimation(
+                    corners, ids, image, i
+                )
+                if success:
+                    print("Pose estimation successful")
+                    print("Translation vector (camera to board):")
+                    print(tvec)
+                    print("Rotation vector (camera to board):")
+                    print(rvec)
+                    print("Transformation matrix (camera to board):")
+                    print(transformation_matrix)
 
-            else:
-                print("No target detected in the image")
+                    # Draw pose axes
+                    result = detector.draw_pose_axes(result, rvec, tvec)
+                    # get timestamp
+                    timestamp = int(time.time()*100)
+                    # Save transformation matrix to file
+                    if timestamp - previous_timestamp >= 1:
+                        try:
+                            pose = np.array(robot.call("get_pose_matrix")['pose_matrix'])
+                        except Exception as e:
+                            print(f"Error getting robot pose: {e}")
+                            continue
+                        print(f"Robot pose: {pose}")
+                        breakpoint()
+                        np.save(
+                            os.path.splitext(args.input)[0]
+                            + f"_transform_{timestamp}.npy",
+                            transformation_matrix,
+                        )
+                        directory = "data/realsense/"
+                        os.makedirs(directory, exist_ok=True)
+                        np.save(f"{directory}/pose_{int(timestamp)}.npy",pose, allow_pickle=True)
+                    previous_timestamp = timestamp
+                    # Save result
+                    output_path = os.path.splitext(args.input)[0] + f"_detected_{i}.png"
+                    cv2.imwrite(output_path, result)
+                    print(f"Detection result saved to {output_path}")
+                else:
+                    print("Pose estimation failed")
+
+            if args.show:
+                cv2.imshow("Detection Result", result)
+                cv2.waitKey(0)
+                cv2.destroyAllWindows()
+
+        else:
+            print("No target detected in the image")
 
 
 if __name__ == "__main__":

@@ -11,24 +11,24 @@ logger.setLevel(logging.DEBUG)
 logger.addHandler(logging.StreamHandler())
 
 # all_cameras = {
-#     "bird-eye": "243522070364",
-#     # "wrist": "244222071045",
-#     "wrist_2": "243522070385"
+#     "D435_0": "243522070364",
+#     "D435_1": "244222071045",
+#     "D435_2": "243522070385"
+#     "D405": "218622278131"
 # }
-all_cameras={"D405": "218622278131"}
-all_cameras={"D435": "244222071045"}
-camera_set = default_realsense(all_cameras)
+rs_d435={"D435": "244222071045"}
+camera_set = default_realsense(rs_d435)
 camera_set.start()
 print(camera_set.camera_names)
 print(camera_set.get_depth_shape())
 time.sleep(1)
 camera_set.wait_for_frames()
 while True:
-    for camera_name in all_cameras.keys():
+    for camera_name in rs_d435.keys():
         frameset=camera_set.get_latest_frames()
         depth_be = frameset.frames[camera_name].camera.depth.data
         color_be = frameset.frames[camera_name].camera.color.data
-        camera_set.get_device_intrinsics(all_cameras)
+        print(camera_set.get_device_intrinsics(rs_d435))
         # keep streaming the frames
         while True:
             camera_set.wait_for_frames()
