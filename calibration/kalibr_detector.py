@@ -23,83 +23,121 @@ logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
 logger.addHandler(logging.StreamHandler())
 
-def get_image_from_stream_orbbec(pipeline, i=0):
-    if i == 0:
-        frames: FrameSet = pipeline.wait_for_frames(5000)
-        # skip first 10 frames for stability
-        for _ in range(20):
-            frames = pipeline.wait_for_frames(100)
-    else:
-        frames: FrameSet = pipeline.wait_for_frames(1000)
-    if frames is None:
-        return None
-    color_frame = frames.get_color_frame()
-    if color_frame is None:
-        return None
-    color_image = color_frame.get_data()
-    color_image = color_image.reshape((1080, 1920, 3))
-    color_image = cv2.cvtColor(color_image, cv2.COLOR_RGB2BGR)
-    return color_image
 
-def get_image_from_stream_rs(pipeline, i=0):
-    """
-    Get an image from the RealSense camera stream.
-    Args:
-        pipeline: The RealSense pipeline object.
-        i: Frame index (not used in this implementation).
-    Returns:
-        color_image: The color image from the camera.
-    """
-    frames = pipeline.wait_for_frames()
-    if frames is None:
-        return None
-    color_frame = frames.get_color_frame()
-    if color_frame is None:
-        return None
-    color_image = np.asanyarray(color_frame.get_data())
-    return color_image
+class CameraInterface:
+    """Base class for camera interfaces"""
+    
+    def __init__(self):
+        self.pipeline = None
+    
+    def initialize_stream(self):
+        """Initialize the camera stream"""
+        raise NotImplementedError("Subclasses must implement initialize_stream")
+    
+    def get_image_from_stream(self, frame_index=0):
+        """Get an image from the camera stream"""
+        raise NotImplementedError("Subclasses must implement get_image_from_stream")
+    
+    def stop_stream(self):
+        """Stop the camera stream"""
+        if self.pipeline:
+            self.pipeline.stop()
 
-def initialize_stream_orbbec():
-    """
-    Initialize the camera stream and return the pipeline object.
-    """
-    config = Config()
-    pipeline = Pipeline()
-    try:
-        profile_list = pipeline.get_stream_profile_list(OBSensorType.COLOR_SENSOR)
+
+class OrbbecCamera(CameraInterface):
+    """Orbbec camera implementation"""
+    
+    def initialize_stream(self):
+        """Initialize the Orbbec camera stream and return the pipeline object."""
+        config = Config()
+        self.pipeline = Pipeline()
         try:
-            color_profile: VideoStreamProfile = profile_list.get_video_stream_profile(
-                1920, 0, OBFormat.RGB, 15
-            )
-        except OBError as e:
+            profile_list = self.pipeline.get_stream_profile_list(OBSensorType.COLOR_SENSOR)
+            try:
+                color_profile: VideoStreamProfile = profile_list.get_video_stream_profile(
+                    1920, 0, OBFormat.RGB, 15
+                )
+            except OBError as e:
+                print(e)
+                color_profile = profile_list.get_default_video_stream_profile()
+                print("color profile: ", color_profile)
+            config.enable_stream(color_profile)
+        except Exception as e:
             print(e)
-            color_profile = profile_list.get_default_video_stream_profile()
-            print("color profile: ", color_profile)
-        config.enable_stream(color_profile)
-    except Exception as e:
-        print(e)
-        return
-    pipeline.start(config)
-    print("stream started")
-    return pipeline
+            return None
+        self.pipeline.start(config)
+        print("Orbbec stream started")
+        return self.pipeline
 
-def initialize_stream_realsense():
-    """
-    Initialize the RealSense camera stream and return the pipeline object.
-    """
-    pipeline = rs.pipeline()
-    config = rs.config()
+    def get_image_from_stream(self, frame_index=0):
+        """Get an image from the Orbbec camera stream"""
+        if not self.pipeline:
+            return None
+            
+        if frame_index == 0:
+            frames: FrameSet = self.pipeline.wait_for_frames(5000)
+            # skip first 10 frames for stability
+            for _ in range(20):
+                frames = self.pipeline.wait_for_frames(100)
+        else:
+            frames: FrameSet = self.pipeline.wait_for_frames(1000)
+        
+        if frames is None:
+            return None
+        color_frame = frames.get_color_frame()
+        if color_frame is None:
+            return None
+        color_image = color_frame.get_data()
+        color_image = color_image.reshape((1080, 1920, 3))
+        color_image = cv2.cvtColor(color_image, cv2.COLOR_RGB2BGR)
+        return color_image
 
-    config.enable_stream(rs.stream.color, 1920, 1080, rs.format.bgr8, 30)
-    config.enable_stream(rs.stream.depth, 640, 480, rs.format.z16, 30)
-    profile=pipeline.start(config)
-    # Get device info from the active profile
-    device = profile.get_device()
-    sensor = device.query_sensors()[0]  # Assuming the first sensor is the one we want
-    sensor.set_option(rs.option.exposure, 33000)
-    sensor.set_option(rs.option.gain, 64)
-    print("RealSense stream started")
-    return pipeline
+
+class RealSenseCamera(CameraInterface):
+    """RealSense camera implementation"""
+    
+    def initialize_stream(self):
+        """Initialize the RealSense camera stream and return the pipeline object."""
+        self.pipeline = rs.pipeline()
+        config = rs.config()
+
+        config.enable_stream(rs.stream.color, 640, 480, rs.format.bgr8, 30)
+        config.enable_stream(rs.stream.depth, 640, 480, rs.format.z16, 30)
+        profile = self.pipeline.start(config)
+        profile = profile.get_stream(rs.stream.depth) # Fetch stream profile for depth stream
+        intr = profile.as_video_stream_profile().get_intrinsics() # Downcast to video_stream_profile and fetch intrinsics
+        print(intr)
+        # Get device info from the active profile
+        # device = profile.get_device()
+        # sensor = device.query_sensors()[0]  # Assuming the first sensor is the one we want
+        # sensor.set_option(rs.option.exposure, 33000/3)
+        # sensor.set_option(rs.option.gain, 64)
+        # increase contrast
+        # sensor.set_option(rs.option.contrast, 10)
+        print("RealSense stream started")
+        return self.pipeline
+
+    def get_image_from_stream(self, frame_index=0):
+        """Get an image from the RealSense camera stream."""
+        if not self.pipeline:
+            return None
+        
+        for i in range(20):
+            # Wait for a coherent pair of frames: depth and color
+            if i == 0:
+            try:
+                frames = self.pipeline.wait_for_frames(5000)
+            catch Exception as e:
+                print(f"Error waiting for frames: {e}")
+                return None
+        if frames is None:
+            return None
+        color_frame = frames.get_color_frame()
+        if color_frame is None:
+            return None
+        color_image = np.asanyarray(color_frame.get_data())
+        return color_image
+
 
 class KalibrDetector:
     """
@@ -126,36 +164,40 @@ class KalibrDetector:
 
         # Initialize detector specific components
         if target_type == "aprilgrid":
-            try:
-                import apriltag
+            self._initialize_apriltag_detector()
 
-                options_dict = {
-                    "families": "tag36h11",
-                    "border": 1,
-                    "nthreads": 4,
-                    "quad_decimate": 1.0,
-                    "quad_sigma": 0.0,
-                    "refine_edges": 1,
-                    "decode_sharpening": 0.25,
-                    "debug": 0,
-                }
-                options = apriltag.DetectorOptions(
-                    options_dict["families"],
-                    options_dict["border"],
-                    options_dict["nthreads"],
-                    options_dict["quad_decimate"],
-                    options_dict["quad_sigma"],
-                    options_dict["refine_edges"],
-                    options_dict["decode_sharpening"],
-                    options_dict["debug"],
-                )
+    def _initialize_apriltag_detector(self):
+        """Initialize AprilTag detector"""
+        try:
+            import apriltag
 
-                self.apriltag_detector = apriltag.Detector(options=options)
-            except ImportError:
-                print(
-                    "Warning: apriltag module not found. AprilTag detection will not work."
-                )
-                self.apriltag_detector = None
+            options_dict = {
+                "families": "tag36h11",
+                "border": 1,
+                "nthreads": 4,
+                "quad_decimate": 1.0,
+                "quad_sigma": 0.0,
+                "refine_edges": 1,
+                "decode_sharpening": 0.25,
+                "debug": 0,
+            }
+            options = apriltag.DetectorOptions(
+                options_dict["families"],
+                options_dict["border"],
+                options_dict["nthreads"],
+                options_dict["quad_decimate"],
+                options_dict["quad_sigma"],
+                options_dict["refine_edges"],
+                options_dict["decode_sharpening"],
+                options_dict["debug"],
+            )
+
+            self.apriltag_detector = apriltag.Detector(options=options)
+        except ImportError:
+            print(
+                "Warning: apriltag module not found. AprilTag detection will not work."
+            )
+            self.apriltag_detector = None
 
     def detect(self, image):
         """
@@ -229,57 +271,8 @@ class KalibrDetector:
         imgp = None
 
         if self.target_type == "aprilgrid" and ids is not None:
-            # For AprilGrid, we need to organize the corners based on their tag IDs
-            tag_size = self.target_params["tagSize"]  # Size of a tag (without border)
-            tag_spacing = self.target_params[
-                "tagSpacing"
-            ]  # Spacing as a fraction of tag size
-            tag_cols = self.target_params["tagCols"]  # Number of tags per row
-
-            # Calculate the total spacing (distance between tag centers)
-            # If tagSpacing = 0.3, then tags are separated by 0.3 * tagSize
-            actual_spacing = tag_size * (1 + tag_spacing)
-
-            # Create empty lists for object and image points
-            objp = []
-            imgp = []
-
-            for i in range(len(ids)):
-                tag_id = ids[i]  # Extract the tag ID value
-                tag_corners = corners[i].reshape(4, 2)  # Get the 4 corners of this tag
-
-                # Calculate tag position in the grid (bottom-left origin)
-                row = tag_id // tag_cols  # Row 0 = bottom row
-                col = tag_id % tag_cols  # Column 0 = leftmost column
-
-                # Tag CENTER position in world coordinates (X-right, Y-up)
-                tag_center_x = col * actual_spacing
-                tag_center_y = row * actual_spacing
-
-                # Top-left corner of the tag (world frame)
-                tag_origin_x = tag_center_x
-                tag_origin_y = tag_center_y + tag_size  # Y increases upwards
-
-                # Corners in clockwise order from top-left (world frame)
-                tag_corners_obj = np.array(
-                    [
-                        [tag_origin_x, tag_origin_y, 0],  # Top-left
-                        [tag_origin_x + tag_size, tag_origin_y, 0],  # Top-right
-                        [
-                            tag_origin_x + tag_size,
-                            tag_origin_y - tag_size,
-                            0,
-                        ],  # Bottom-right
-                        [tag_origin_x, tag_origin_y - tag_size, 0],  # Bottom-left
-                    ],
-                    dtype=np.float32,
-                )
-                # Add the points to our lists
-                objp.extend(tag_corners_obj)
-                imgp.extend(tag_corners)
-            # Convert to numpy arrays
-            objp = np.array(objp, dtype=np.float32)
-            imgp = np.array(imgp, dtype=np.float32)
+            objp, imgp = self._calculate_aprilgrid_points(corners, ids)
+            
         if objp is None or imgp is None or len(objp) < 4 or len(imgp) < 4:
             print("Invalid points for pose estimation")
             return False, None, None, None
@@ -314,6 +307,61 @@ class KalibrDetector:
         except cv2.error as e:
             print(f"OpenCV error during pose estimation: {e}")
             return False, None, None, None
+
+    def _calculate_aprilgrid_points(self, corners, ids):
+        """Calculate object and image points for AprilGrid targets"""
+        tag_size = self.target_params["tagSize"]  # Size of a tag (without border)
+        tag_spacing = self.target_params[
+            "tagSpacing"
+        ]  # Spacing as a fraction of tag size
+        tag_cols = self.target_params["tagCols"]  # Number of tags per row
+
+        # Calculate the total spacing (distance between tag centers)
+        # If tagSpacing = 0.3, then tags are separated by 0.3 * tagSize
+        actual_spacing = tag_size * (1 + tag_spacing)
+
+        # Create empty lists for object and image points
+        objp = []
+        imgp = []
+
+        for i in range(len(ids)):
+            tag_id = ids[i]  # Extract the tag ID value
+            tag_corners = corners[i].reshape(4, 2)  # Get the 4 corners of this tag
+
+            # Calculate tag position in the grid (bottom-left origin)
+            row = tag_id // tag_cols  # Row 0 = bottom row
+            col = tag_id % tag_cols  # Column 0 = leftmost column
+
+            # Tag CENTER position in world coordinates (X-right, Y-up)
+            tag_center_x = col * actual_spacing
+            tag_center_y = row * actual_spacing
+
+            # Top-left corner of the tag (world frame)
+            tag_origin_x = tag_center_x
+            tag_origin_y = tag_center_y + tag_size  # Y increases upwards
+
+            # Corners in clockwise order from top-left (world frame)
+            tag_corners_obj = np.array(
+                [
+                    [tag_origin_x, tag_origin_y, 0],  # Top-left
+                    [tag_origin_x + tag_size, tag_origin_y, 0],  # Top-right
+                    [
+                        tag_origin_x + tag_size,
+                        tag_origin_y - tag_size,
+                        0,
+                    ],  # Bottom-right
+                    [tag_origin_x, tag_origin_y - tag_size, 0],  # Bottom-left
+                ],
+                dtype=np.float32,
+            )
+            # Add the points to our lists
+            objp.extend(tag_corners_obj)
+            imgp.extend(tag_corners)
+        
+        # Convert to numpy arrays
+        objp = np.array(objp, dtype=np.float32)
+        imgp = np.array(imgp, dtype=np.float32)
+        return objp, imgp
 
     def draw_pose_axes(self, image, rvec, tvec, axis_length=0.1):
         """
@@ -426,120 +474,221 @@ class KalibrDetector:
         print(f"Configuration saved to {output_path}")
 
 
-def main():
+class RobotInterface:
+    """Interface for robot communication"""
+    
+    def __init__(self, robot_url):
+        self.robot_url = robot_url
+        self.robot = None
+        
+    def connect(self):
+        """Connect to the robot"""
+        print("Connecting to robot...")
+        self.robot = RPCClient(self.robot_url)
+        print("Connected to robot.")
+        return self.robot
+    
+    def set_guiding_mode(self, enabled):
+        """Set robot guiding mode"""
+        if self.robot:
+            return self.robot.call("set_guiding_mode", enabled)
+        return None
+    
+    def get_pose_matrix(self):
+        """Get robot pose matrix"""
+        if self.robot:
+            try:
+                return np.array(self.robot.call("get_pose_matrix")['pose_matrix'])
+            except Exception as e:
+                print(f"Error getting robot pose: {e}")
+                return None
+        return None
 
-    # Initialize robot connection
-    print("Connecting to robot...")
-    robot_url = "http://172.29.4.15:8000/RPC2"
-    robot = RPCClient(robot_url)
 
-    print("Connected to robot.")
+class DataManager:
+    """Handles data saving and management"""
+    
+    def __init__(self, args):
+        self.args = args
+        self.data_directory = "data/realsense_opposite/"
+        os.makedirs(self.data_directory, exist_ok=True)
+    
+    def save_transformation_matrix(self, transformation_matrix, timestamp):
+        """Save transformation matrix to file"""
+        output_path = os.path.splitext(self.args.input)[0] + f"_transform_{timestamp}.npy"
+        np.save(output_path, transformation_matrix)
+    
+    def save_robot_pose(self, pose, timestamp):
+        """Save robot pose to file"""
+        np.save(f"{self.data_directory}/pose_{int(timestamp)}.npy", pose, allow_pickle=True)
+    
+    def save_detection_result(self, image, frame_index):
+        """Save detection result image"""
+        output_path = os.path.splitext(self.args.input)[0] + f"_detected_{frame_index}.png"
+        cv2.imwrite(output_path, image)
+        print(f"Detection result saved to {output_path}")
 
-    previous_timestamp = 0
-    args = OmegaConf.load("conf/kalibr.yaml")
-    # Initialize target parameters from args
-    target_params = {}
-    if args.target_type == "aprilgrid":
-        if args.cols:
-            target_params["tagCols"] = args.cols
-        if args.rows:
-            target_params["tagRows"] = args.rows
-        if args.size:
-            target_params["tagSize"] = args.size
-        if args.tag_spacing:
-            target_params["tagSpacing"] = args.tag_spacing
 
-    # construct camera matrix from fx, fy, cx and cy
-    camera_matrix = np.array(
-        [[args.fx, 0, args.cx], [0, args.fy, args.cy], [0, 0, 1]], dtype=np.float32
-    )
-    dist_coeffs = np.array([args.k1, args.k2, args.p1, args.p2], dtype=np.float32)
-    # Create detector
-    detector = KalibrDetector(
-        args.target_type,
-        target_params if target_params else None,
-        camera_matrix=camera_matrix,
-        dist_coeffs=dist_coeffs,
-    )
-    print(f"Detector initialized with target type: {args.target_type}")
-    # Export configuration to YAML
-    detector.export_to_kalibr_yaml(args.output_yaml)
+class KalibrCalibrationSystem:
+    """Main system class that orchestrates the calibration process"""
+    
+    def __init__(self, config_path="conf/kalibr.yaml", camera="realsense"):
+        self.args = OmegaConf.load(config_path)
+        self.camera = None
+        self.detector = None
+        self.robot_interface = None
+        self.data_manager = None
+        self.previous_timestamp = 0
+        
+        self._initialize_components(camera)
+    
+    def _initialize_components(self,camera):
+        """Initialize all system components"""
+        # Initialize camera
+        if self.args.camera == "orbbec":
+            self.camera = OrbbecCamera()
+        elif self.args.camera == "realsense":
+            self.camera = RealSenseCamera()
+        else:
+            print(f"Unsupported camera type: {self.args.camera}. Defaulting to RealSense.")
+        self.camera = RealSenseCamera()  # Can be changed to OrbbecCamera()
+        
+        # Initialize target parameters
+        target_params = {}
+        if self.args.target_type == "aprilgrid":
+            if self.args.cols:
+                target_params["tagCols"] = self.args.cols
+            if self.args.rows:
+                target_params["tagRows"] = self.args.rows
+            if self.args.size:
+                target_params["tagSize"] = self.args.size
+            if self.args.tag_spacing:
+                target_params["tagSpacing"] = self.args.tag_spacing
 
-    # Get image from the camera stream
-    # pipeline = initialize_stream_orbbec()
-    pipeline = initialize_stream_realsense()
-    print(robot.call("set_guiding_mode", True))
-
-    for i in range(100000):
-        # record robot poses
+        # Construct camera matrix from fx, fy, cx and cy
+        camera_matrix = np.array(
+            [[self.args.fx, 0, self.args.cx], 
+             [0, self.args.fy, self.args.cy], 
+             [0, 0, 1]], dtype=np.float32
+        )
+        dist_coeffs = np.array([self.args.k1, self.args.k2, self.args.p1, self.args.p2], dtype=np.float32)
+        
+        # Create detector
+        self.detector = KalibrDetector(
+            self.args.target_type,
+            target_params if target_params else None,
+            camera_matrix=camera_matrix,
+            dist_coeffs=dist_coeffs,
+        )
+        
+        # Initialize robot interface
+        robot_url = "http://172.29.4.15:8000/RPC2"
+        self.robot_interface = RobotInterface(robot_url)
+        
+        # Initialize data manager
+        self.data_manager = DataManager(self.args)
+        
+        print(f"System initialized with target type: {self.args.target_type}")
+    
+    def run_calibration(self):
+        """Main calibration loop"""
+        # Export configuration to YAML
+        self.detector.export_to_kalibr_yaml(self.args.output_yaml)
+        
+        # Initialize camera stream
+        self.camera.initialize_stream()
+        
+        # Connect to robot
+        self.robot_interface.connect()
+        print(self.robot_interface.set_guiding_mode(True))
+        
+        try:
+            for i in range(100000):
+                self._process_frame(i)
+        finally:
+            # Cleanup
+            self.camera.stop_stream()
+    
+    def _process_frame(self, frame_index):
+        """Process a single frame"""
         cv2.waitKey(1)
-        print(f"Processing frame {i}")
-        image = get_image_from_stream_rs(pipeline, i)
-        cv2.imshow("Image", image)
-        cv2.waitKey(0)
+        print(f"Processing frame {frame_index}")
+        
+        # Get image from camera
+        image = self.camera.get_image_from_stream(frame_index)
+        # cv2.imshow("Image", image)
+        # cv2.waitKey(0)
+        
         if image is None:
             print("Error: Failed to retrieve image from camera stream")
             return
-
+        
         # Detect targets
-        detected, corners, ids = detector.detect(image)
-
+        detected, corners, ids = self.detector.detect(image)
+        
         if detected:
-            print(f"Target detected with {len(corners)} corners")
-
-            # Draw detections
-            result = detector.draw_detections(image, corners, ids)
-
-            # Estimate pose if camera matrix is available
-            if camera_matrix is not None:
-                success, rvec, tvec, transformation_matrix = detector.pose_estimation(
-                    corners, ids, image, i
-                )
-                if success:
-                    print("Pose estimation successful")
-                    print("Translation vector (camera to board):")
-                    print(tvec)
-                    print("Rotation vector (camera to board):")
-                    print(rvec)
-                    print("Transformation matrix (camera to board):")
-                    print(transformation_matrix)
-
-                    # Draw pose axes
-                    result = detector.draw_pose_axes(result, rvec, tvec)
-                    # get timestamp
-                    timestamp = int(time.time()*100)
-                    # Save transformation matrix to file
-                    if timestamp - previous_timestamp >= 1:
-                        try:
-                            pose = np.array(robot.call("get_pose_matrix")['pose_matrix'])
-                        except Exception as e:
-                            print(f"Error getting robot pose: {e}")
-                            continue
-                        print(f"Robot pose: {pose}")
-                        breakpoint()
-                        np.save(
-                            os.path.splitext(args.input)[0]
-                            + f"_transform_{timestamp}.npy",
-                            transformation_matrix,
-                        )
-                        directory = "data/realsense/"
-                        os.makedirs(directory, exist_ok=True)
-                        np.save(f"{directory}/pose_{int(timestamp)}.npy",pose, allow_pickle=True)
-                    previous_timestamp = timestamp
-                    # Save result
-                    output_path = os.path.splitext(args.input)[0] + f"_detected_{i}.png"
-                    cv2.imwrite(output_path, result)
-                    print(f"Detection result saved to {output_path}")
-                else:
-                    print("Pose estimation failed")
-
-            if args.show:
-                cv2.imshow("Detection Result", result)
-                cv2.waitKey(0)
-                cv2.destroyAllWindows()
-
+            self._handle_detection(image, corners, ids, frame_index)
         else:
             print("No target detected in the image")
+    
+    def _handle_detection(self, image, corners, ids, frame_index):
+        """Handle successful target detection"""
+        print(f"Target detected with {len(corners)} corners")
+        
+        # Draw detections
+        result = self.detector.draw_detections(image, corners, ids)
+        
+        # Estimate pose if camera matrix is available
+        if self.detector.camera_matrix is not None:
+            success, rvec, tvec, transformation_matrix = self.detector.pose_estimation(
+                corners, ids, image, frame_index
+            )
+            
+            if success:
+                self._handle_successful_pose_estimation(
+                    result, rvec, tvec, transformation_matrix, frame_index
+                )
+            else:
+                print("Pose estimation failed")
+        
+        if self.args.show:
+            cv2.imshow("Detection Result", result)
+            cv2.waitKey(0)
+            cv2.destroyAllWindows()
+    
+    def _handle_successful_pose_estimation(self, image, rvec, tvec, transformation_matrix, frame_index):
+        """Handle successful pose estimation"""
+        print("Pose estimation successful")
+        print("Translation vector (camera to board):")
+        print(tvec)
+        print("Rotation vector (camera to board):")
+        print(rvec)
+        print("Transformation matrix (camera to board):")
+        print(transformation_matrix)
+        
+        # Draw pose axes
+        result = self.detector.draw_pose_axes(image, rvec, tvec)
+        
+        # Get timestamp
+        timestamp = int(time.time() * 100)
+        
+        # Save data if enough time has passed
+        if timestamp - self.previous_timestamp >= 1:
+            pose = self.robot_interface.get_pose_matrix()
+            if pose is not None:
+                print(f"Robot pose: {pose}")
+                self.data_manager.save_transformation_matrix(transformation_matrix, timestamp)
+                self.data_manager.save_robot_pose(pose, timestamp)
+            self.previous_timestamp = timestamp
+        
+        # Save result image
+        self.data_manager.save_detection_result(result, frame_index)
+
+
+def main():
+    """Main entry point"""
+    calibration_system = KalibrCalibrationSystem(config_path="conf/kalibr.yaml")
+    calibration_system.run_calibration()
 
 
 if __name__ == "__main__":
