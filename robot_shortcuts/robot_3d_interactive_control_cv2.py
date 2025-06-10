@@ -8,6 +8,7 @@ from pyorbbecsdk import AlignFilter, Config, OBSensorType, OBStreamType, Pipelin
 from utils.orbbec_utils import frame_to_bgr_image
 from scipy.spatial.transform import Rotation as R
 from digit_interface import DigitHandler, Digit
+from calibration.kalibr_detector import RealSenseCamera
 import time
 from typing import Optional, Dict, List, Tuple
 import threading
@@ -19,10 +20,11 @@ class RobotInteractiveController:
     Uses OpenCV for display - works well over SSH X forwarding.
     
     Features:
-    - Real-time camera feed with depth sensing
+    - Real-time camera feed with depth sensing (Orbbec + dual RealSense)
     - Interactive robot control via keyboard and mouse
     - Optional data recording for later analysis
     - Dual digit sensor integration
+    - Multi-camera support with synchronized display
     """
     
     # Constants
@@ -31,7 +33,7 @@ class RobotInteractiveController:
     CONTROL_INCREMENT = 0.02  # Amount to move joints per keypress
     ROTATION_INCREMENT = 0.1  # Amount to rotate joints per keypress
     
-    # Camera intrinsics
+    # Camera intrinsics (Orbbec)
     CAMERA_INTRINSICS = {
         'fx': 1124.38,
         'fy': 1123.93,
@@ -39,18 +41,33 @@ class RobotInteractiveController:
         'cy': 543.694
     }
     
-    # Camera extrinsics
-    CAMERA_EXTRINSICS = np.array([
+    # Camera extrinsics paths
+    CAMERA_EXTRINSICS_PATHS = {
+        'rsd435': "/home/epon04yc/ontouch/calibration/data/realsense_opposite/robotbase_camera_transform_realsense_opposite_fr4.npy",
+        'orbbec': "/home/epon04yc/ontouch/calibration/data/orbbec/robotbase_camera_transform_orbbec_fr4.npy",
+        'rsd405': "/home/epon04yc/ontouch/calibration/data/realsense/robotbase_camera_transform_realsense_fr4.npy"
+    }
+    
+    # Orbbec camera extrinsics (existing)
+    ORBBEC_EXTRINSICS = np.array([
         [-0.03704623734200401, -0.9991748636603652, -0.016648367129863853, 0.600499526933282],
         [-0.9992803240078048, 0.03717572248106788, -0.007536558157928927, -0.19401345904144687],
         [0.008149254546099802, 0.016357184577470783, -0.9998330021373778, 1.2010664435328204],
         [0, 0, 0, 1]
     ])
     
+    # RealSense camera serial numbers
+    REALSENSE_SERIALS = {
+        'rs_1': "244222071045",
+        'rs_2': "218622278131"
+    }
+    
     def __init__(self, robot_url: str = "http://172.29.4.15:8000/RPC2", 
                  digit_serials: Tuple[str, str] = ("D20866", "D20955"),
                  enable_recording: bool = False,
-                 window_size: Tuple[int, int] = (1920, 1080)):
+                 window_size: Tuple[int, int] = (1920, 1080),
+                 enable_realsense: bool = True,
+                 enable_orbbec: bool = True):
         """
         Initialize the robot controller.
         
@@ -59,11 +76,15 @@ class RobotInteractiveController:
             digit_serials: Tuple of serial numbers for the two digit sensors
             enable_recording: Whether to record data during operation
             window_size: Size of the display window (width, height)
+            enable_realsense: Whether to enable RealSense cameras
+            enable_orbbec: Whether to enable Orbbec camera
         """
         self.robot_url = robot_url
         self.digit_serials = digit_serials
         self.enable_recording = enable_recording
         self.window_size = window_size
+        self.enable_realsense = enable_realsense
+        self.enable_orbbec = enable_orbbec
         
         # Initialize components
         self.robot: Optional[RPCClient] = None
@@ -71,15 +92,30 @@ class RobotInteractiveController:
         self.align_filter: Optional[AlignFilter] = None
         self.digit_sensors: Dict[str, Digit] = {}
         
+        # RealSense cameras
+        self.realsense_cameras: Dict[str, RealSenseCamera] = {}
+        
+        # Camera extrinsics matrices
+        self.camera_extrinsics: Dict[str, np.ndarray] = {}
+        
         # State variables
         self.depth_data: Optional[np.ndarray] = None
         self.gripper_state: bool = True
         self.running: bool = False
         self.current_color_image: Optional[np.ndarray] = None
+        self.active_camera: str = "orbbec"  # Default active camera for mouse control
+        
+        # Camera images storage
+        self.camera_images: Dict[str, np.ndarray] = {}
+        self.camera_depth_data: Dict[str, np.ndarray] = {}
         
         # OpenCV window names
         self.main_window = "Robot Interactive Controller"
         self.depth_window = "Depth View"
+        self.realsense_windows = {
+            'rs_1': "RealSense Camera 1",
+            'rs_2': "RealSense Camera 2"
+        }
         
         # Recording data
         self.recordings = {
@@ -88,9 +124,12 @@ class RobotInteractiveController:
             'gripper_widths': [],
             'digit1_frames': [],
             'digit2_frames': [],
-            'color_images': [],
-            'depth_data': [],
+            'orbbec_color_images': [],
+            'orbbec_depth_data': [],
+            'rs1_color_images': [],
+            'rs2_color_images': [],
             'gripper_state': [],
+            'active_camera': [],
             'metadata': {}
         } if enable_recording else None
         
@@ -102,9 +141,10 @@ class RobotInteractiveController:
             "T/R - Open/Close gripper",
             "B/N - Gripper open/close commands",
             "G/H - Enable/Disable guiding mode",
+            "1/2/3 - Switch active camera (Orbbec/RS1/RS2)",
             "ESC - Home robot",
             "Mouse click - Move to clicked point",
-            "Press 'q' to quit"
+            "Press 'e' to quit"
         ]
         
         # Setup signal handler
@@ -122,21 +162,39 @@ class RobotInteractiveController:
             print("Connecting to robot...")
             self.robot = RPCClient(self.robot_url)
             
-            # Initialize camera pipeline
-            print("Setting up camera pipeline...")
-            for i in range(20):
-                try:
-                    self.pipeline = self._setup_pipeline()
-                    self.align_filter = AlignFilter(align_to_stream=OBStreamType.COLOR_STREAM)
-                    break
-                except Exception as e:
-                    print(f"Error setting up camera pipeline: {e}")
-                    continue
+            # Load camera extrinsics
+            self._load_camera_extrinsics()
             
-            if self.pipeline is None:
-                print("Failed to initialize camera pipeline after multiple attempts")
-                return False
-            print("Camera pipeline initialized successfully")
+            # Initialize Orbbec camera pipeline
+            if self.enable_orbbec:
+                print("Setting up Orbbec camera pipeline...")
+                for i in range(20):
+                    try:
+                        self.pipeline = self._setup_orbbec_pipeline()
+                        self.align_filter = AlignFilter(align_to_stream=OBStreamType.COLOR_STREAM)
+                        break
+                    except Exception as e:
+                        print(f"Error setting up Orbbec camera pipeline: {e}")
+                        continue
+                
+                if self.pipeline is None:
+                    print("Failed to initialize Orbbec camera pipeline after multiple attempts")
+                    if not self.enable_realsense:
+                        return False
+                else:
+                    print("Orbbec camera pipeline initialized successfully")
+            
+            # Initialize RealSense cameras
+            if self.enable_realsense:
+                print("Initializing RealSense cameras...")
+                for name, serial in self.REALSENSE_SERIALS.items():
+                    try:
+                        rs_camera = RealSenseCamera()
+                        rs_camera.initialize_stream(serial)
+                        self.realsense_cameras[name] = rs_camera
+                        print(f"RealSense camera {name} ({serial}) initialized successfully")
+                    except Exception as e:
+                        print(f"Warning: Failed to initialize RealSense camera {name} ({serial}): {e}")
             
             # Initialize digit sensors
             print("Initializing digit sensors...")
@@ -160,6 +218,26 @@ class RobotInteractiveController:
             print(f"Initialization failed: {e}")
             return False
     
+    def _load_camera_extrinsics(self):
+        """Load camera extrinsics matrices from files."""
+        # Load Orbbec extrinsics
+        self.camera_extrinsics['orbbec'] = self.ORBBEC_EXTRINSICS
+        
+        # Load RealSense extrinsics
+        for camera_name, path in self.CAMERA_EXTRINSICS_PATHS.items():
+            try:
+                if os.path.exists(path):
+                    extrinsics = np.load(path)
+                    self.camera_extrinsics[camera_name] = extrinsics
+                    print(f"Loaded extrinsics for {camera_name}")
+                else:
+                    print(f"Warning: Extrinsics file not found for {camera_name}: {path}")
+                    # Use identity matrix as fallback
+                    self.camera_extrinsics[camera_name] = np.eye(4)
+            except Exception as e:
+                print(f"Error loading extrinsics for {camera_name}: {e}")
+                self.camera_extrinsics[camera_name] = np.eye(4)
+    
     def run(self):
         """
         Main execution loop.
@@ -174,8 +252,8 @@ class RobotInteractiveController:
         
         try:
             while self.running:
-                # Process frame
-                self._process_frame()
+                # Process frames from all cameras
+                self._process_all_frames()
                 
                 # Handle keyboard input
                 key = cv2.waitKey(1) & 0xFF
@@ -188,32 +266,73 @@ class RobotInteractiveController:
         finally:
             self.cleanup()
     
-    def _process_frame(self):
-        """Process a single frame of data."""
-        # Get camera frames
-        color_image, depth_data = self._get_camera_frames()
-        if color_image is None:
-            return
+    def _process_all_frames(self):
+        """Process frames from all active cameras."""
+        # Process Orbbec camera
+        if self.enable_orbbec and self.pipeline:
+            color_image, depth_data = self._get_orbbec_frames()
+            if color_image is not None:
+                self.camera_images['orbbec'] = color_image
+                self.camera_depth_data['orbbec'] = depth_data
+                
+                # Update main display if Orbbec is active camera
+                if self.active_camera == "orbbec":
+                    self.depth_data = depth_data
+                    self.current_color_image = color_image.copy()
         
-        self.depth_data = depth_data
-        self.current_color_image = color_image.copy()
+        # Process RealSense cameras
+        if self.enable_realsense:
+            for name, rs_camera in self.realsense_cameras.items():
+                try:
+                    image = rs_camera.get_image_from_stream()
+                    if image is not None:
+                        self.camera_images[name] = image
+                        
+                        # Update main display if this RealSense is active camera
+                        if self.active_camera == name:
+                            self.current_color_image = image.copy()
+                            # RealSense doesn't provide depth in this setup
+                            self.depth_data = None
+                            
+                except Exception as e:
+                    print(f"Error getting image from {name}: {e}")
+                    continue
         
-        # Create display image with overlay
-        display_image = self._create_display_image(color_image)
+        # Create and display main view
+        if self.current_color_image is not None:
+            display_image = self._create_display_image(self.current_color_image)
+            cv2.imshow(self.main_window, display_image)
         
-        # Display main camera feed
-        cv2.imshow(self.main_window, display_image)
+        # Display depth visualization (only for Orbbec)
+        if self.depth_data is not None and self.active_camera == "orbbec":
+            depth_colormap = self._create_depth_colormap(self.depth_data)
+            cv2.imshow(self.depth_window, depth_colormap)
         
-        # Display depth visualization
-        depth_colormap = self._create_depth_colormap(depth_data)
-        cv2.imshow(self.depth_window, depth_colormap)
+        # Display individual camera feeds
+        self._display_individual_camera_feeds()
         
         # Record data if enabled
         if self.enable_recording:
-            self._record_frame(color_image, depth_data)
+            self._record_frame()
         
         # Display digit frames
         self._display_digit_frames()
+    
+    def _display_individual_camera_feeds(self):
+        """Display individual camera feeds in separate windows."""
+        # Display RealSense cameras
+        for name, window_name in self.realsense_windows.items():
+            if name in self.camera_images:
+                # Resize for display
+                image = self.camera_images[name]
+                display_image = cv2.resize(image, (640, 480))
+                
+                # Add active indicator
+                if self.active_camera == name:
+                    cv2.putText(display_image, "ACTIVE", (10, 30), 
+                               cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
+                
+                cv2.imshow(window_name, display_image)
     
     def _create_display_image(self, color_image: np.ndarray) -> np.ndarray:
         """Create display image with control instructions overlay."""
@@ -221,7 +340,7 @@ class RobotInteractiveController:
         
         # Add semi-transparent overlay for instructions
         overlay = display_image.copy()
-        cv2.rectangle(overlay, (10, 10), (400, 300), (0, 0, 0), -1)
+        cv2.rectangle(overlay, (10, 10), (450, 350), (0, 0, 0), -1)
         display_image = cv2.addWeighted(display_image, 0.8, overlay, 0.2, 0)
         
         # Add instruction text
@@ -242,6 +361,7 @@ class RobotInteractiveController:
             gripper_width = self.robot.call("get_gripper_width")["gripper_width"]
             
             status_text = [
+                f"Active Camera: {self.active_camera.upper()}",
                 f"Robot Position: [{pose[0][3]:.3f}, {pose[1][3]:.3f}, {pose[2][3]:.3f}]",
                 f"Gripper Width: {gripper_width:.3f}",
                 f"Recording: {'ON' if self.enable_recording else 'OFF'}"
@@ -275,15 +395,15 @@ class RobotInteractiveController:
         depth_colormap = cv2.applyColorMap(depth_normalized, cv2.COLORMAP_JET)
         
         # Resize to match main window if needed
-        if depth_colormap.shape[:2] != self.current_color_image.shape[:2]:
+        if self.current_color_image is not None and depth_colormap.shape[:2] != self.current_color_image.shape[:2]:
             depth_colormap = cv2.resize(depth_colormap, 
                                        (self.current_color_image.shape[1], 
                                         self.current_color_image.shape[0]))
         
         return depth_colormap
     
-    def _get_camera_frames(self) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
-        """Get aligned color and depth frames from camera."""
+    def _get_orbbec_frames(self) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
+        """Get aligned color and depth frames from Orbbec camera."""
         try:
             frames = self.pipeline.wait_for_frames(1000)
             if not frames:
@@ -313,11 +433,11 @@ class RobotInteractiveController:
             return color_image, depth_data
             
         except Exception as e:
-            print(f"Error getting camera frames: {e}")
+            print(f"Error getting Orbbec frames: {e}")
             return None, None
     
-    def _record_frame(self, color_image: np.ndarray, depth_data: np.ndarray):
-        """Record current frame data."""
+    def _record_frame(self):
+        """Record current frame data from all cameras."""
         try:
             self.recordings['timestamps'].append(time.time())
             self.recordings['robot_poses'].append(
@@ -326,9 +446,27 @@ class RobotInteractiveController:
             self.recordings['gripper_widths'].append(
                 self.robot.call("get_gripper_width")["gripper_width"]
             )
-            self.recordings['color_images'].append(color_image)
-            self.recordings['depth_data'].append(depth_data)
             self.recordings['gripper_state'].append(self.gripper_state)
+            self.recordings['active_camera'].append(self.active_camera)
+            
+            # Record Orbbec data
+            if 'orbbec' in self.camera_images:
+                self.recordings['orbbec_color_images'].append(self.camera_images['orbbec'])
+            else:
+                self.recordings['orbbec_color_images'].append(None)
+                
+            if 'orbbec' in self.camera_depth_data:
+                self.recordings['orbbec_depth_data'].append(self.camera_depth_data['orbbec'])
+            else:
+                self.recordings['orbbec_depth_data'].append(None)
+            
+            # Record RealSense data
+            for i, rs_name in enumerate(['rs_1', 'rs_2'], 1):
+                key = f'rs{i}_color_images'
+                if rs_name in self.camera_images:
+                    self.recordings[key].append(self.camera_images[rs_name])
+                else:
+                    self.recordings[key].append(None)
             
             # Record digit frames if available
             for i, (key, digit) in enumerate(self.digit_sensors.items()):
@@ -337,6 +475,7 @@ class RobotInteractiveController:
                     self.recordings[f'digit{i+1}_frames'].append(frame)
                 except Exception as e:
                     print(f"Error getting frame from {key}: {e}")
+                    self.recordings[f'digit{i+1}_frames'].append(None)
                     
         except Exception as e:
             print(f"Error recording frame: {e}")
@@ -355,20 +494,34 @@ class RobotInteractiveController:
         cv2.namedWindow(self.main_window, cv2.WINDOW_NORMAL)
         cv2.namedWindow(self.depth_window, cv2.WINDOW_NORMAL)
         
-        # Resize windows
+        # Initialize RealSense windows
+        for window_name in self.realsense_windows.values():
+            cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
+            cv2.resizeWindow(window_name, 640, 480)
+        
+        # Resize main windows
         cv2.resizeWindow(self.main_window, self.window_size[0], self.window_size[1])
         cv2.resizeWindow(self.depth_window, 640, 480)
         
-        # Set mouse callback
+        # Set mouse callback for main window
         cv2.setMouseCallback(self.main_window, self._mouse_callback)
         
         # Position windows
         cv2.moveWindow(self.main_window, 0, 0)
         cv2.moveWindow(self.depth_window, self.window_size[0] + 10, 0)
+        
+        # Position RealSense windows
+        for i, window_name in enumerate(self.realsense_windows.values()):
+            cv2.moveWindow(window_name, 650 * i, 500)
     
     def _mouse_callback(self, event, x, y, flags, param):
         """Handle mouse clicks for point-and-click movement."""
-        if event != cv2.EVENT_LBUTTONDOWN or self.depth_data is None:
+        if event != cv2.EVENT_LBUTTONDOWN:
+            return
+        
+        # Only allow mouse control with Orbbec camera (has depth data)
+        if self.active_camera != "orbbec" or self.depth_data is None:
+            print("Mouse control only available with Orbbec camera (has depth data)")
             return
         
         try:
@@ -393,6 +546,9 @@ class RobotInteractiveController:
                 print("Invalid depth value")
                 return
             
+            # Use the appropriate camera extrinsics
+            camera_extrinsics = self.camera_extrinsics.get(self.active_camera, np.eye(4))
+            
             # Calculate 3D position
             translation = [
                 (pixel_x - self.CAMERA_INTRINSICS['cx']) * pixel_z / self.CAMERA_INTRINSICS['fx'] / 1000.0,
@@ -401,7 +557,7 @@ class RobotInteractiveController:
             ]
             
             # Apply camera extrinsics
-            translation = np.dot(self.CAMERA_EXTRINSICS[:3, :3], translation) + self.CAMERA_EXTRINSICS[:3, 3]
+            translation = np.dot(camera_extrinsics[:3, :3], translation) + camera_extrinsics[:3, 3]
             
             # Get current orientation
             current_pose = np.array(self.robot.call("get_pose_matrix")['pose_matrix'])
@@ -421,14 +577,33 @@ class RobotInteractiveController:
     def _handle_keyboard_input(self, key: int) -> bool:
         """Handle keyboard input for robot control. Returns True to continue, False to quit."""
         try:
-            # Quit on 'q' or ESC
+            # Quit on 'e'
             if key == ord('e'):
                 return False
             
+            # Camera switching
+            if key == ord('1'):
+                if self.enable_orbbec:
+                    self.active_camera = "orbbec"
+                    print("Switched to Orbbec camera")
+                return True
+            elif key == ord('2'):
+                if 'rs_1' in self.realsense_cameras:
+                    self.active_camera = "rs_1"
+                    print("Switched to RealSense camera 1")
+                return True
+            elif key == ord('3'):
+                if 'rs_2' in self.realsense_cameras:
+                    self.active_camera = "rs_2"
+                    print("Switched to RealSense camera 2")
+                return True
+            
+            # Home robot on ESC
             if key == 27: 
                 print("ESC pressed, homing robot...")
                 print(self.robot.call("home_robot"))
                 return True
+            
             # Check if robot is moving
             if not self._is_robot_stationary():
                 print("Robot is still moving, please wait...")
@@ -526,8 +701,8 @@ class RobotInteractiveController:
             print(f"Error checking robot velocity: {e}")
             return False
     
-    def _setup_pipeline(self) -> Pipeline:
-        """Setup camera pipeline."""
+    def _setup_orbbec_pipeline(self) -> Pipeline:
+        """Setup Orbbec camera pipeline."""
         pipeline = Pipeline()
         config = Config()
         
@@ -547,10 +722,10 @@ class RobotInteractiveController:
     
     def _print_instructions(self):
         """Print control instructions to console."""
-        print("\n" + "="*50)
+        print("\n" + "="*60)
         for instruction in self.instructions:
             print(instruction)
-        print("="*50 + "\n")
+        print("="*60 + "\n")
     
     def save_recordings(self, filename: Optional[str] = None):
         """Save recorded data to file."""
@@ -566,6 +741,8 @@ class RobotInteractiveController:
             self.recordings['timestamps'][-1] - self.recordings['timestamps'][0]
             if self.recordings['timestamps'] else 0
         )
+        self.recordings['metadata']['cameras_used'] = list(self.camera_images.keys())
+        self.recordings['metadata']['realsense_serials'] = self.REALSENSE_SERIALS
         
         try:
             experiment_dir = "recordings/utn_cup_pick_and_place"
@@ -598,10 +775,17 @@ class RobotInteractiveController:
         if self.enable_recording:
             self.save_recordings()
         
-        # Clean up resources
+        # Clean up Orbbec pipeline
         if self.pipeline:
             try:
                 self.pipeline.stop()
+            except Exception:
+                pass
+        
+        # Clean up RealSense cameras
+        for rs_camera in self.realsense_cameras.values():
+            try:
+                rs_camera.stop_stream()
             except Exception:
                 pass
         
@@ -623,12 +807,14 @@ class RobotInteractiveController:
 
 def main():
     """Main entry point with example usage."""
-    # Create controller with recording enabled
+    # Create controller with all cameras enabled
     controller = RobotInteractiveController(
         robot_url="http://172.29.4.15:8079/RPC2",
         digit_serials=("D20866", "D20955"),
-        enable_recording=False,  # Set to False to disable recording
-        window_size=(1920, 1080)
+        enable_recording=False,  # Set to True to enable recording
+        window_size=(1920, 1080),
+        enable_realsense=True,   # Enable RealSense cameras
+        enable_orbbec=True       # Enable Orbbec camera
     )
     
     # Run the controller
