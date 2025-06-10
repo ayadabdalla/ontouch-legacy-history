@@ -173,6 +173,26 @@ class RealSenseCamera(CameraInterface):
         else:
             print("No RealSense pipeline to stop.")
 
+    def get_intrinsics(self):
+        """Get the camera intrinsics."""
+        if not self.pipeline:
+            return None
+        profile = self.pipeline.get_active_profile()
+        color_stream = profile.get_stream(rs.stream.color).as_video_stream_profile()
+        intrinsics = color_stream.get_intrinsics()
+        intrinsics = {
+            "fx": intrinsics.fx,
+            "fy": intrinsics.fy,
+            "ppx": intrinsics.ppx,
+            "ppy": intrinsics.ppy,
+            "k1": intrinsics.coeffs[0],
+            "k2": intrinsics.coeffs[1],
+            "p1": intrinsics.coeffs[2],
+            "p2": intrinsics.coeffs[3],
+            "k3": intrinsics.coeffs[4],
+
+        }
+        return intrinsics
 
 class KalibrDetector:
     """
