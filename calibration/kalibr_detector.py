@@ -163,6 +163,15 @@ class RealSenseCamera(CameraInterface):
             return None
         color_image = np.asanyarray(color_frame.get_data())
         return color_image
+    
+    # exit the stream
+    def stop_stream(self):
+        """Stop the RealSense camera stream."""
+        if self.pipeline:
+            self.pipeline.stop()
+            print("RealSense stream stopped")
+        else:
+            print("No RealSense pipeline to stop.")
 
 
 class KalibrDetector:

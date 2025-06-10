@@ -1,5 +1,5 @@
 rsd405_extrinsics_path = "/home/epon04yc/ontouch/calibration/data/realsense_opposite/robotbase_camera_transform_realsense_opposite_fr4.npy"
-rsd435_extrinsics_path = "/home/epon04yc/ontouch/calibration/data/realsense/robotbase_camera_transform_realsense_fr4.npy"
+# rsd435_extrinsics_path = "/home/epon04yc/ontouch/calibration/data/realsense/robotbase_camera_transform_realsense_fr4.npy"
 orbbec_femtobolt_path = "/home/epon04yc/ontouch/calibration/data/orbbec/robotbase_camera_transform_orbbec_fr4.npy"
 
 from calibration.kalibr_detector import RealSenseCamera
@@ -19,7 +19,10 @@ for i in range(10):
         continue
 
 import cv2
-# cv2.imshow("rs_1", image_1)
+cv2.imshow("rs_1", image_1)
 cv2.imshow("rs_2", image_2)
 cv2.waitKey(0)
+
+rs_1.stop_stream()
+rs_2.stop_stream()
 

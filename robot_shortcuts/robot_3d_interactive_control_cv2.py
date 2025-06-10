@@ -1,0 +1,639 @@
+import os
+import signal
+import sys
+import cv2
+import numpy as np
+from playground.rpc_client import RPCClient
+from pyorbbecsdk import AlignFilter, Config, OBSensorType, OBStreamType, Pipeline
+from utils.orbbec_utils import frame_to_bgr_image
+from scipy.spatial.transform import Rotation as R
+from digit_interface import DigitHandler, Digit
+import time
+from typing import Optional, Dict, List, Tuple
+import threading
+
+
+class RobotInteractiveController:
+    """
+    Interactive robot controller with camera visualization and optional recording.
+    Uses OpenCV for display - works well over SSH X forwarding.
+    
+    Features:
+    - Real-time camera feed with depth sensing
+    - Interactive robot control via keyboard and mouse
+    - Optional data recording for later analysis
+    - Dual digit sensor integration
+    """
+    
+    # Constants
+    MIN_DEPTH = 20  # mm
+    MAX_DEPTH = 10000  # mm
+    CONTROL_INCREMENT = 0.02  # Amount to move joints per keypress
+    ROTATION_INCREMENT = 0.1  # Amount to rotate joints per keypress
+    
+    # Camera intrinsics
+    CAMERA_INTRINSICS = {
+        'fx': 1124.38,
+        'fy': 1123.93,
+        'cx': 951.31,
+        'cy': 543.694
+    }
+    
+    # Camera extrinsics
+    CAMERA_EXTRINSICS = np.array([
+        [-0.03704623734200401, -0.9991748636603652, -0.016648367129863853, 0.600499526933282],
+        [-0.9992803240078048, 0.03717572248106788, -0.007536558157928927, -0.19401345904144687],
+        [0.008149254546099802, 0.016357184577470783, -0.9998330021373778, 1.2010664435328204],
+        [0, 0, 0, 1]
+    ])
+    
+    def __init__(self, robot_url: str = "http://172.29.4.15:8000/RPC2", 
+                 digit_serials: Tuple[str, str] = ("D20866", "D20955"),
+                 enable_recording: bool = False,
+                 window_size: Tuple[int, int] = (1920, 1080)):
+        """
+        Initialize the robot controller.
+        
+        Args:
+            robot_url: URL for the robot RPC server
+            digit_serials: Tuple of serial numbers for the two digit sensors
+            enable_recording: Whether to record data during operation
+            window_size: Size of the display window (width, height)
+        """
+        self.robot_url = robot_url
+        self.digit_serials = digit_serials
+        self.enable_recording = enable_recording
+        self.window_size = window_size
+        
+        # Initialize components
+        self.robot: Optional[RPCClient] = None
+        self.pipeline: Optional[Pipeline] = None
+        self.align_filter: Optional[AlignFilter] = None
+        self.digit_sensors: Dict[str, Digit] = {}
+        
+        # State variables
+        self.depth_data: Optional[np.ndarray] = None
+        self.gripper_state: bool = True
+        self.running: bool = False
+        self.current_color_image: Optional[np.ndarray] = None
+        
+        # OpenCV window names
+        self.main_window = "Robot Interactive Controller"
+        self.depth_window = "Depth View"
+        
+        # Recording data
+        self.recordings = {
+            'timestamps': [],
+            'robot_poses': [],
+            'gripper_widths': [],
+            'digit1_frames': [],
+            'digit2_frames': [],
+            'color_images': [],
+            'depth_data': [],
+            'gripper_state': [],
+            'metadata': {}
+        } if enable_recording else None
+        
+        # Control instructions overlay
+        self.instructions = [
+            "Controls:",
+            "WASD/QZ - Move X/Y/Z axes",
+            "IJKL/UO - Rotate around axes",
+            "T/R - Open/Close gripper",
+            "B/N - Gripper open/close commands",
+            "G/H - Enable/Disable guiding mode",
+            "ESC - Home robot",
+            "Mouse click - Move to clicked point",
+            "Press 'q' to quit"
+        ]
+        
+        # Setup signal handler
+        signal.signal(signal.SIGINT, self._signal_handler)
+    
+    def initialize(self) -> bool:
+        """
+        Initialize all components of the system.
+        
+        Returns:
+            True if initialization successful, False otherwise
+        """
+        try:
+            # Initialize robot connection
+            print("Connecting to robot...")
+            self.robot = RPCClient(self.robot_url)
+            
+            # Initialize camera pipeline
+            print("Setting up camera pipeline...")
+            for i in range(20):
+                try:
+                    self.pipeline = self._setup_pipeline()
+                    self.align_filter = AlignFilter(align_to_stream=OBStreamType.COLOR_STREAM)
+                    break
+                except Exception as e:
+                    print(f"Error setting up camera pipeline: {e}")
+                    continue
+            
+            if self.pipeline is None:
+                print("Failed to initialize camera pipeline after multiple attempts")
+                return False
+            print("Camera pipeline initialized successfully")
+            
+            # Initialize digit sensors
+            print("Initializing digit sensors...")
+            for i, serial in enumerate(self.digit_serials):
+                try:
+                    digit = Digit(serial)
+                    digit.connect()
+                    self.digit_sensors[f'digit_{i+1}'] = digit
+                    print(f"Digit sensor {i+1} ({serial}) connected successfully")
+                except Exception as e:
+                    print(f"Warning: Failed to initialize digit sensor {serial}: {e}")
+            
+            # Initialize OpenCV windows
+            print("Initializing display windows...")
+            self._initialize_opencv_windows()
+            
+            print("Initialization complete!")
+            return True
+            
+        except Exception as e:
+            print(f"Initialization failed: {e}")
+            return False
+    
+    def run(self):
+        """
+        Main execution loop.
+        """
+        if not self.initialize():
+            print("Failed to initialize system")
+            return
+        
+        self.running = True
+        print("Starting main loop...")
+        self._print_instructions()
+        
+        try:
+            while self.running:
+                # Process frame
+                self._process_frame()
+                
+                # Handle keyboard input
+                key = cv2.waitKey(1) & 0xFF
+                if key != 255:  # A key was pressed
+                    if not self._handle_keyboard_input(key):
+                        break
+                
+        except KeyboardInterrupt:
+            print("\nInterrupted by user")
+        finally:
+            self.cleanup()
+    
+    def _process_frame(self):
+        """Process a single frame of data."""
+        # Get camera frames
+        color_image, depth_data = self._get_camera_frames()
+        if color_image is None:
+            return
+        
+        self.depth_data = depth_data
+        self.current_color_image = color_image.copy()
+        
+        # Create display image with overlay
+        display_image = self._create_display_image(color_image)
+        
+        # Display main camera feed
+        cv2.imshow(self.main_window, display_image)
+        
+        # Display depth visualization
+        depth_colormap = self._create_depth_colormap(depth_data)
+        cv2.imshow(self.depth_window, depth_colormap)
+        
+        # Record data if enabled
+        if self.enable_recording:
+            self._record_frame(color_image, depth_data)
+        
+        # Display digit frames
+        self._display_digit_frames()
+    
+    def _create_display_image(self, color_image: np.ndarray) -> np.ndarray:
+        """Create display image with control instructions overlay."""
+        display_image = color_image.copy()
+        
+        # Add semi-transparent overlay for instructions
+        overlay = display_image.copy()
+        cv2.rectangle(overlay, (10, 10), (400, 300), (0, 0, 0), -1)
+        display_image = cv2.addWeighted(display_image, 0.8, overlay, 0.2, 0)
+        
+        # Add instruction text
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        font_scale = 0.5
+        color = (255, 255, 255)
+        thickness = 1
+        
+        y_offset = 30
+        for instruction in self.instructions:
+            cv2.putText(display_image, instruction, (20, y_offset), 
+                       font, font_scale, color, thickness)
+            y_offset += 25
+        
+        # Add current robot status
+        try:
+            pose = self.robot.call("get_pose_matrix")['pose_matrix']
+            gripper_width = self.robot.call("get_gripper_width")["gripper_width"]
+            
+            status_text = [
+                f"Robot Position: [{pose[0][3]:.3f}, {pose[1][3]:.3f}, {pose[2][3]:.3f}]",
+                f"Gripper Width: {gripper_width:.3f}",
+                f"Recording: {'ON' if self.enable_recording else 'OFF'}"
+            ]
+            
+            y_offset += 20
+            for text in status_text:
+                cv2.putText(display_image, text, (20, y_offset), 
+                           font, font_scale, (0, 255, 255), thickness)
+                y_offset += 20
+                
+        except Exception as e:
+            cv2.putText(display_image, f"Robot Status: ERROR", (20, y_offset), 
+                       font, font_scale, (0, 0, 255), thickness)
+        
+        return display_image
+    
+    def _create_depth_colormap(self, depth_data: np.ndarray) -> np.ndarray:
+        """Create colorized depth visualization."""
+        # Normalize depth data for visualization
+        depth_normalized = np.zeros_like(depth_data, dtype=np.uint8)
+        valid_depth = (depth_data > self.MIN_DEPTH) & (depth_data < self.MAX_DEPTH)
+        
+        if np.any(valid_depth):
+            depth_min = np.min(depth_data[valid_depth])
+            depth_max = np.max(depth_data[valid_depth])
+            depth_normalized[valid_depth] = ((depth_data[valid_depth] - depth_min) / 
+                                           (depth_max - depth_min) * 255).astype(np.uint8)
+        
+        # Apply colormap
+        depth_colormap = cv2.applyColorMap(depth_normalized, cv2.COLORMAP_JET)
+        
+        # Resize to match main window if needed
+        if depth_colormap.shape[:2] != self.current_color_image.shape[:2]:
+            depth_colormap = cv2.resize(depth_colormap, 
+                                       (self.current_color_image.shape[1], 
+                                        self.current_color_image.shape[0]))
+        
+        return depth_colormap
+    
+    def _get_camera_frames(self) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
+        """Get aligned color and depth frames from camera."""
+        try:
+            frames = self.pipeline.wait_for_frames(1000)
+            if not frames:
+                return None, None
+            
+            frames = self.align_filter.process(frames).as_frame_set()
+            color_frame = frames.get_color_frame()
+            depth_frame = frames.get_depth_frame()
+            
+            if not color_frame or not depth_frame:
+                return None, None
+            
+            color_image = frame_to_bgr_image(color_frame)
+            if color_image is None:
+                return None, None
+            
+            depth_data = np.frombuffer(
+                depth_frame.get_data(), dtype=np.uint16
+            ).reshape((depth_frame.get_height(), depth_frame.get_width()))
+            
+            depth_data = depth_data.astype(np.float32) * depth_frame.get_depth_scale()
+            depth_data = np.where(
+                (depth_data > self.MIN_DEPTH) & (depth_data < self.MAX_DEPTH), 
+                depth_data, 0
+            )
+            
+            return color_image, depth_data
+            
+        except Exception as e:
+            print(f"Error getting camera frames: {e}")
+            return None, None
+    
+    def _record_frame(self, color_image: np.ndarray, depth_data: np.ndarray):
+        """Record current frame data."""
+        try:
+            self.recordings['timestamps'].append(time.time())
+            self.recordings['robot_poses'].append(
+                self.robot.call("get_pose_matrix")['pose_matrix']
+            )
+            self.recordings['gripper_widths'].append(
+                self.robot.call("get_gripper_width")["gripper_width"]
+            )
+            self.recordings['color_images'].append(color_image)
+            self.recordings['depth_data'].append(depth_data)
+            self.recordings['gripper_state'].append(self.gripper_state)
+            
+            # Record digit frames if available
+            for i, (key, digit) in enumerate(self.digit_sensors.items()):
+                try:
+                    frame = digit.get_frame()
+                    self.recordings[f'digit{i+1}_frames'].append(frame)
+                except Exception as e:
+                    print(f"Error getting frame from {key}: {e}")
+                    
+        except Exception as e:
+            print(f"Error recording frame: {e}")
+    
+    def _display_digit_frames(self):
+        """Display digit sensor frames in separate windows."""
+        for i, (key, digit) in enumerate(self.digit_sensors.items()):
+            try:
+                frame = digit.get_frame()
+                cv2.imshow(f"Digit {i+1}", frame)
+            except Exception as e:
+                print(f"Error displaying frame from {key}: {e}")
+    
+    def _initialize_opencv_windows(self):
+        """Initialize OpenCV windows with mouse callback."""
+        cv2.namedWindow(self.main_window, cv2.WINDOW_NORMAL)
+        cv2.namedWindow(self.depth_window, cv2.WINDOW_NORMAL)
+        
+        # Resize windows
+        cv2.resizeWindow(self.main_window, self.window_size[0], self.window_size[1])
+        cv2.resizeWindow(self.depth_window, 640, 480)
+        
+        # Set mouse callback
+        cv2.setMouseCallback(self.main_window, self._mouse_callback)
+        
+        # Position windows
+        cv2.moveWindow(self.main_window, 0, 0)
+        cv2.moveWindow(self.depth_window, self.window_size[0] + 10, 0)
+    
+    def _mouse_callback(self, event, x, y, flags, param):
+        """Handle mouse clicks for point-and-click movement."""
+        if event != cv2.EVENT_LBUTTONDOWN or self.depth_data is None:
+            return
+        
+        try:
+            # Get window size to convert coordinates
+            if self.current_color_image is None:
+                return
+            
+            img_height, img_width = self.current_color_image.shape[:2]
+            
+            # Convert window coordinates to image coordinates
+            pixel_x = int(x * img_width / self.window_size[0])
+            pixel_y = int(y * img_height / self.window_size[1])
+            
+            if pixel_y < 0 or pixel_y >= self.depth_data.shape[0] or \
+               pixel_x < 0 or pixel_x >= self.depth_data.shape[1]:
+                print("Click outside image bounds")
+                return
+            
+            pixel_z = self.depth_data[pixel_y, pixel_x]
+            
+            if pixel_z <= 250 or pixel_z >= 5000:
+                print("Invalid depth value")
+                return
+            
+            # Calculate 3D position
+            translation = [
+                (pixel_x - self.CAMERA_INTRINSICS['cx']) * pixel_z / self.CAMERA_INTRINSICS['fx'] / 1000.0,
+                (pixel_y - self.CAMERA_INTRINSICS['cy']) * pixel_z / self.CAMERA_INTRINSICS['fy'] / 1000.0,
+                pixel_z / 1000.0
+            ]
+            
+            # Apply camera extrinsics
+            translation = np.dot(self.CAMERA_EXTRINSICS[:3, :3], translation) + self.CAMERA_EXTRINSICS[:3, 3]
+            
+            # Get current orientation
+            current_pose = np.array(self.robot.call("get_pose_matrix")['pose_matrix'])
+            rotation = current_pose[:3, :3]
+            current_rotation = R.from_matrix(rotation).as_euler('xyz', degrees=False)
+            
+            print(f"Moving to: {translation.tolist()}")
+            result = self.robot.call("set_cartesian_position", {
+                "position": translation.tolist(),
+                "orientation": current_rotation.tolist()
+            })
+            print(result)
+            
+        except Exception as e:
+            print(f"Error in mouse callback: {e}")
+    
+    def _handle_keyboard_input(self, key: int) -> bool:
+        """Handle keyboard input for robot control. Returns True to continue, False to quit."""
+        try:
+            # Quit on 'q' or ESC
+            if key == ord('e'):
+                return False
+            
+            if key == 27: 
+                print("ESC pressed, homing robot...")
+                print(self.robot.call("home_robot"))
+                return True
+            # Check if robot is moving
+            if not self._is_robot_stationary():
+                print("Robot is still moving, please wait...")
+                return True
+            
+            # Get current pose
+            current_pose = np.array(self.robot.call("get_pose_matrix")['pose_matrix'])
+            current_translation = current_pose[:3, 3].copy()
+            rotation = current_pose[:3, :3]
+            current_rotation = R.from_matrix(rotation).as_euler('xyz', degrees=False)
+            
+            # Handle movement keys
+            if key == ord('d'):  # Move +X
+                current_translation[0] += self.CONTROL_INCREMENT
+            elif key == ord('a'):  # Move -X
+                current_translation[0] -= self.CONTROL_INCREMENT
+            elif key == ord('w'):  # Move +Y
+                current_translation[1] += self.CONTROL_INCREMENT
+            elif key == ord('s'):  # Move -Y
+                current_translation[1] -= self.CONTROL_INCREMENT
+            elif key == ord('q'):  # Move +Z
+                current_translation[2] += self.CONTROL_INCREMENT
+            elif key == ord('z'):  # Move -Z
+                current_translation[2] -= self.CONTROL_INCREMENT
+            
+            # Handle rotation keys
+            elif key == ord('i'):  # Rotate +Z
+                current_rotation[2] += self.ROTATION_INCREMENT
+            elif key == ord('k'):  # Rotate -Z
+                current_rotation[2] -= self.ROTATION_INCREMENT
+            elif key == ord('l'):  # Rotate +Y
+                current_rotation[1] += self.ROTATION_INCREMENT
+            elif key == ord('j'):  # Rotate -Y
+                current_rotation[1] -= self.ROTATION_INCREMENT
+            elif key == ord('u'):  # Rotate +X
+                current_rotation[0] += self.ROTATION_INCREMENT
+            elif key == ord('o'):  # Rotate -X
+                current_rotation[0] -= self.ROTATION_INCREMENT
+            
+            # Handle gripper controls
+            elif key == ord('t'):  # Open gripper
+                self._adjust_gripper(0.2)
+                return True
+            elif key == ord('r'):  # Close gripper
+                self._adjust_gripper(-0.2)
+                return True
+            elif key == ord('b'):  # Gripper open command
+                print(self.robot.call("gripper_open"))
+                self.gripper_state = True
+                return True
+            elif key == ord('n'):  # Gripper close command
+                print(self.robot.call("gripper_close"))
+                self.gripper_state = False
+                return True
+            
+            # Handle mode switches
+            elif key == ord('g'):  # Enable guiding mode
+                print(self.robot.call("set_guiding_mode", True))
+                return True
+            elif key == ord('h'):  # Disable guiding mode
+                print(self.robot.call("set_guiding_mode", False))
+                return True
+            else:
+                return True
+            
+            # Execute movement
+            result = self.robot.call("set_cartesian_position", {
+                "position": current_translation.tolist(),
+                "orientation": current_rotation.tolist()
+            })
+            print(result)
+            
+        except Exception as e:
+            print(f"Error in keyboard input handler: {e}")
+        
+        return True
+    
+    def _adjust_gripper(self, delta: float):
+        """Adjust gripper width by delta amount."""
+        try:
+            current_width = self.robot.call("get_gripper_width")["gripper_width"]
+            new_width = float(np.clip(current_width + delta, 0, 1))
+            result = self.robot.call("set_gripper_width", new_width)
+            print(f"Gripper width: {current_width:.2f} -> {new_width:.2f}")
+            print(result)
+        except Exception as e:
+            print(f"Error adjusting gripper: {e}")
+    
+    def _is_robot_stationary(self) -> bool:
+        """Check if robot is stationary."""
+        try:
+            velocities = self.robot.call("get_joint_velocity")["joint_velocity"]
+            return np.all(np.abs(velocities) < 0.002)
+        except Exception as e:
+            print(f"Error checking robot velocity: {e}")
+            return False
+    
+    def _setup_pipeline(self) -> Pipeline:
+        """Setup camera pipeline."""
+        pipeline = Pipeline()
+        config = Config()
+        
+        color_profile = pipeline.get_stream_profile_list(
+            OBSensorType.COLOR_SENSOR
+        ).get_default_video_stream_profile()
+        depth_profile = pipeline.get_stream_profile_list(
+            OBSensorType.DEPTH_SENSOR
+        ).get_default_video_stream_profile()
+        
+        config.enable_stream(color_profile)
+        config.enable_stream(depth_profile)
+        pipeline.enable_frame_sync()
+        pipeline.start(config)
+        
+        return pipeline
+    
+    def _print_instructions(self):
+        """Print control instructions to console."""
+        print("\n" + "="*50)
+        for instruction in self.instructions:
+            print(instruction)
+        print("="*50 + "\n")
+    
+    def save_recordings(self, filename: Optional[str] = None):
+        """Save recorded data to file."""
+        if not self.enable_recording or not self.recordings:
+            print("No recordings to save")
+            return
+        
+        if filename is None:
+            filename = f"recording_{int(time.time())}.npz"
+        
+        self.recordings['metadata']['total_frames'] = len(self.recordings['timestamps'])
+        self.recordings['metadata']['recording_duration'] = (
+            self.recordings['timestamps'][-1] - self.recordings['timestamps'][0]
+            if self.recordings['timestamps'] else 0
+        )
+        
+        try:
+            experiment_dir = "recordings/utn_cup_pick_and_place"
+            os.makedirs(experiment_dir, exist_ok=True)
+            filename = os.path.join(experiment_dir, filename)
+            np.savez_compressed(filename, **self.recordings)
+            print(f"Recordings saved to {filename}")
+        except Exception as e:
+            print(f"Error saving recordings: {e}")
+    
+    def _signal_handler(self, sig, frame):
+        """Handle Ctrl+C signal."""
+        print("\nCtrl+C detected! Shutting down...")
+        self.running = False
+        self.cleanup()
+        sys.exit(0)
+    
+    def cleanup(self):
+        """Clean up resources."""
+        print("Performing cleanup...")
+        
+        # Enable guiding mode for safety
+        if self.robot:
+            try:
+                self.robot.call("set_guiding_mode", True)
+            except Exception as e:
+                print(f"Error enabling guiding mode: {e}")
+        
+        # Save recordings if enabled
+        if self.enable_recording:
+            self.save_recordings()
+        
+        # Clean up resources
+        if self.pipeline:
+            try:
+                self.pipeline.stop()
+            except Exception:
+                pass
+        
+        # Close OpenCV windows
+        try:
+            cv2.destroyAllWindows()
+        except Exception:
+            pass
+        
+        # Disconnect digit sensors
+        for digit in self.digit_sensors.values():
+            try:
+                digit.disconnect()
+            except Exception:
+                pass
+        
+        print("Cleanup complete")
+
+
+def main():
+    """Main entry point with example usage."""
+    # Create controller with recording enabled
+    controller = RobotInteractiveController(
+        robot_url="http://172.29.4.15:8079/RPC2",
+        digit_serials=("D20866", "D20955"),
+        enable_recording=False,  # Set to False to disable recording
+        window_size=(1920, 1080)
+    )
+    
+    # Run the controller
+    controller.run()
+
+
+if __name__ == "__main__":
+    main()
