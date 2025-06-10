@@ -17,25 +17,36 @@ logger.addHandler(logging.StreamHandler())
 #     "D405": "218622278131"
 # }
 rs_d435={"D435": "244222071045"}
+rs_d405 = {"D405": "218622278131"}
 camera_set = default_realsense(rs_d435)
 camera_set.start()
+camera_set2 = default_realsense(rs_d405)
+camera_set2.resolution_width = 1280 # 1920x1080 is the max resolution for D435
+camera_set2.resolution_height = 720
+camera_set2.start()
 print(camera_set.camera_names)
 print(camera_set.get_depth_shape())
 time.sleep(1)
 camera_set.wait_for_frames()
 while True:
     for camera_name in rs_d435.keys():
+        camera_set.wait_for_frames()
         frameset=camera_set.get_latest_frames()
+        depth = frameset.frames[camera_name].camera.depth.data
+        color = frameset.frames[camera_name].camera.color.data
+        cv2.imshow("depth", depth)
+        cv2.imshow("color", color)
+        cv2.waitKey(0)
+        if cv2.waitKey(1) != -1:
+            break
+    for camera_name in rs_d405.keys():
+        frameset=camera_set2.get_latest_frames()
         depth_be = frameset.frames[camera_name].camera.depth.data
         color_be = frameset.frames[camera_name].camera.color.data
-        print(camera_set.get_device_intrinsics(rs_d435))
-        # keep streaming the frames
-        while True:
-            camera_set.wait_for_frames()
-            frameset=camera_set.get_latest_frames()
-            depth = frameset.frames[camera_name].camera.depth.data
-            color = frameset.frames[camera_name].camera.color.data
-            cv2.imshow("depth", depth)
-            cv2.imshow("color", color)
-            if cv2.waitKey(1) != -1:
-                break
+        print(camera_set2.get_device_intrinsics(rs_d405))
+        camera_set2.wait_for_frames()
+        cv2.imshow("depth", depth_be)
+        cv2.imshow("color", color_be)
+        cv2.waitKey(0)
+        if cv2.waitKey(1) != -1:
+            break

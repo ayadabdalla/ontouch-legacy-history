@@ -591,7 +591,7 @@ def main():
     controller = RobotInteractiveController(
         robot_url="http://172.29.4.15:8000/RPC2",
         digit_serials=("D20866", "D20955"),
-        enable_recording=True,  # Set to False to disable recording
+        enable_recording=False,  # Set to False to disable recording
         window_size=(1920, 1080)
     )
     

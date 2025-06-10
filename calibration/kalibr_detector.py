@@ -96,26 +96,52 @@ class OrbbecCamera(CameraInterface):
 class RealSenseCamera(CameraInterface):
     """RealSense camera implementation"""
     
-    def initialize_stream(self):
-        """Initialize the RealSense camera stream and return the pipeline object."""
+    def initialize_stream(self, serial_number=None):
+        """Initialize the RealSense camera stream and return the pipeline object.
+        
+        Args:
+            serial_number (str, optional): Serial number of the RealSense device to use. If None, uses the first available.
+        
+        Returns:
+            rs.pipeline: The initialized pipeline.
+        """
+        ctx = rs.context()
+        connected_devices = ctx.query_devices()
+        
+        if not connected_devices:
+            raise RuntimeError("No RealSense devices found.")
+        
+        selected_device = None
+        if serial_number:
+            for dev in connected_devices:
+                if dev.get_info(rs.camera_info.serial_number) == serial_number:
+                    selected_device = dev
+                    break
+            if selected_device is None:
+                raise ValueError(f"Device with serial number {serial_number} not found.")
+        else:
+            selected_device = connected_devices[0]
+            serial_number = selected_device.get_info(rs.camera_info.serial_number)
+
+        print(f"Using RealSense device with serial number: {serial_number}")
+        
         self.pipeline = rs.pipeline()
         config = rs.config()
+        config.enable_device(serial_number)
 
         config.enable_stream(rs.stream.color, 640, 480, rs.format.bgr8, 30)
         config.enable_stream(rs.stream.depth, 640, 480, rs.format.z16, 30)
+
         profile = self.pipeline.start(config)
-        profile = profile.get_stream(rs.stream.depth) # Fetch stream profile for depth stream
-        intr = profile.as_video_stream_profile().get_intrinsics() # Downcast to video_stream_profile and fetch intrinsics
-        print(intr)
-        # Get device info from the active profile
-        # device = profile.get_device()
-        # sensor = device.query_sensors()[0]  # Assuming the first sensor is the one we want
-        # sensor.set_option(rs.option.exposure, 33000/3)
-        # sensor.set_option(rs.option.gain, 64)
-        # increase contrast
-        # sensor.set_option(rs.option.contrast, 10)
+        
+        # Get intrinsics for depth stream
+        color_stream = profile.get_stream(rs.stream.color).as_video_stream_profile()
+        intrinsics = color_stream.get_intrinsics()
+        print("Color Intrinsics:", intrinsics)
+
         print("RealSense stream started")
         return self.pipeline
+
 
     def get_image_from_stream(self, frame_index=0):
         """Get an image from the RealSense camera stream."""
@@ -124,12 +150,12 @@ class RealSenseCamera(CameraInterface):
         
         for i in range(20):
             # Wait for a coherent pair of frames: depth and color
-            if i == 0:
             try:
                 frames = self.pipeline.wait_for_frames(5000)
-            catch Exception as e:
+                break
+            except RuntimeError as e:
                 print(f"Error waiting for frames: {e}")
-                return None
+                continue
         if frames is None:
             return None
         color_frame = frames.get_color_frame()
@@ -596,7 +622,7 @@ class KalibrCalibrationSystem:
         self.detector.export_to_kalibr_yaml(self.args.output_yaml)
         
         # Initialize camera stream
-        self.camera.initialize_stream()
+        self.camera.initialize_stream("244222071045")
         
         # Connect to robot
         self.robot_interface.connect()
@@ -616,9 +642,10 @@ class KalibrCalibrationSystem:
         
         # Get image from camera
         image = self.camera.get_image_from_stream(frame_index)
+        # increase image contrast
+        image = cv2.convertScaleAbs(image, alpha=2.0, beta=0)
         # cv2.imshow("Image", image)
         # cv2.waitKey(0)
-        
         if image is None:
             print("Error: Failed to retrieve image from camera stream")
             return
