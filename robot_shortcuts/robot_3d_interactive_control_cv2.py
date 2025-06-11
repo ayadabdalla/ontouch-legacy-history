@@ -128,6 +128,10 @@ class RobotInteractiveController:
             'orbbec_depth_data': [],
             'rs1_color_images': [],
             'rs2_color_images': [],
+            'rs1_depth_data': [],
+            'rs2_depth_data': [],
+            'rs1_depth_scale': [],
+            'rs2_depth_scale': [],
             'gripper_state': [],
             'active_camera': [],
             'metadata': {}
@@ -283,20 +287,23 @@ class RobotInteractiveController:
         # Process RealSense cameras
         if self.enable_realsense:
             for name, rs_camera in self.realsense_cameras.items():
-                try:
-                    image = rs_camera.get_image_from_stream()
-                    if image is not None:
-                        self.camera_images[name] = image
-                        
-                        # Update main display if this RealSense is active camera
-                        if self.active_camera == name:
-                            self.current_color_image = image.copy()
-                            # RealSense doesn't provide depth in this setup
-                            self.depth_data = None
+                for i in range(20):
+                    try:
+                        image,depth,scale = rs_camera.get_aligned_rgbd()
+                        if image is not None and depth is not None:
+                            self.camera_images[name] = image
+                            self.camera_depth_data[name] = depth
+                            self.camera_depth_data[name + "_scale"] = scale
                             
-                except Exception as e:
-                    print(f"Error getting image from {name}: {e}")
-                    continue
+                            # Update main display if this RealSense is active camera
+                            if self.active_camera == name:
+                                self.current_color_image = image.copy()
+                                # RealSense doesn't provide depth in this setup
+                                self.depth_data = None
+                            break
+                    except Exception as e:
+                        print(f"Error getting image from {name}: {e}")
+                        continue
         
         # Create and display main view
         if self.current_color_image is not None:
@@ -424,7 +431,7 @@ class RobotInteractiveController:
                 depth_frame.get_data(), dtype=np.uint16
             ).reshape((depth_frame.get_height(), depth_frame.get_width()))
             
-            depth_data = depth_data.astype(np.float32) * depth_frame.get_depth_scale()
+            depth_data = depth_data.astype(np.float32)
             depth_data = np.where(
                 (depth_data > self.MIN_DEPTH) & (depth_data < self.MAX_DEPTH), 
                 depth_data, 0
@@ -467,6 +474,15 @@ class RobotInteractiveController:
                     self.recordings[key].append(self.camera_images[rs_name])
                 else:
                     self.recordings[key].append(None)
+            
+                key = f'rs{i}_depth_data'
+                if rs_name in self.camera_depth_data:
+                    self.recordings[key].append(self.camera_depth_data[rs_name])
+
+                key = f'rs{i}_depth_scale'
+                if rs_name in self.camera_depth_data:
+                    scale = self.camera_depth_data[rs_name + '_scale']
+                    self.recordings[key].append(scale)
             
             # Record digit frames if available
             for i, (key, digit) in enumerate(self.digit_sensors.items()):
@@ -745,7 +761,7 @@ class RobotInteractiveController:
         self.recordings['metadata']['realsense_serials'] = self.REALSENSE_SERIALS
         
         try:
-            experiment_dir = "recordings/utn_cup_pick_and_place"
+            experiment_dir = "recordings/pick_and_place"
             os.makedirs(experiment_dir, exist_ok=True)
             filename = os.path.join(experiment_dir, filename)
             np.savez_compressed(filename, **self.recordings)
@@ -811,7 +827,7 @@ def main():
     controller = RobotInteractiveController(
         robot_url="http://172.29.4.15:8079/RPC2",
         digit_serials=("D20866", "D20955"),
-        enable_recording=False,  # Set to True to enable recording
+        enable_recording=True,  # Set to True to enable recording
         window_size=(1920, 1080),
         enable_realsense=True,   # Enable RealSense cameras
         enable_orbbec=True       # Enable Orbbec camera

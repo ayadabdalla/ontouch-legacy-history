@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 import sys
 import time
+from typing import Optional, Tuple
 import cv2
 import numpy as np
 import yaml
@@ -193,6 +194,29 @@ class RealSenseCamera(CameraInterface):
 
         }
         return intrinsics
+    
+    def get_aligned_rgbd(self) -> Tuple[Optional[np.ndarray], Optional[np.ndarray], Optional[float]]:
+        try:
+            frames = self.pipeline.wait_for_frames()
+            align = rs.align(rs.stream.color)
+            aligned_frames = align.process(frames)
+            depth_frame = aligned_frames.get_depth_frame()
+            color_frame = aligned_frames.get_color_frame()
+            
+            if not depth_frame or not color_frame:
+                return None, None, None
+                
+            color_data = np.asanyarray(color_frame.get_data())
+            # convert to RGB format
+            color_data = color_data[:, :, [2, 1, 0]]  # Convert BGR to RGB
+            depth_data = np.asanyarray(depth_frame.get_data())
+            depth_scale = depth_frame.get_units()
+            
+            return color_data, depth_data, depth_scale
+            
+        except RuntimeError as e:
+            print(f"RealSense frame capture failed: {e}")
+            return None, None, None
 
 class KalibrDetector:
     """
