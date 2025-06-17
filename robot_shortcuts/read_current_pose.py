@@ -16,7 +16,8 @@ ROBOT_IP = "192.168.104.1"
 ROBOT_INSTANCE = RobotInstance.HARDWARE
 
 def main():
-    user, pw = load_creds_fr3_desk()
+    user = 'Abdullah'
+    pw ='"5MrZ_ve?CK>,L4'
     resource_manger = FCI(Desk(ROBOT_IP, user, pw), unlock=False, lock_when_done=False, guiding_mode_when_done=False)
     with resource_manger:
         urdf_path = get_urdf_path(urdf_path=None, allow_none_if_not_found=False) #get urdf from site packages if not provided
@@ -29,6 +30,7 @@ def main():
         print(robot.get_cartesian_position(),"current pose")
         print(robot.get_joint_position(),"joint position")
         print(robot.get_cartesian_position().rotation_q())
+        # print(robot.get_state())
 
 if __name__ == "__main__":
     main()
