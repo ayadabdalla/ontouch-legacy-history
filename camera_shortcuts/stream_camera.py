@@ -21,8 +21,8 @@ rs_d405 = {"D405": "218622278131"}
 camera_set = default_realsense(rs_d435)
 camera_set.start()
 camera_set2 = default_realsense(rs_d405)
-camera_set2.resolution_width = 1280 # 1920x1080 is the max resolution for D435
-camera_set2.resolution_height = 720
+camera_set2.resolution_width = 640 # 1920x1080 is the max resolution for D435
+camera_set2.resolution_height = 480
 camera_set2.start()
 print(camera_set.camera_names)
 print(camera_set.get_depth_shape())
@@ -34,8 +34,8 @@ while True:
         frameset=camera_set.get_latest_frames()
         depth = frameset.frames[camera_name].camera.depth.data
         color = frameset.frames[camera_name].camera.color.data
-        cv2.imshow("depth", depth)
-        cv2.imshow("color", color)
+        cv2.imshow("depth435", depth)
+        cv2.imshow("color435", color)
         cv2.waitKey(0)
         if cv2.waitKey(1) != -1:
             break
