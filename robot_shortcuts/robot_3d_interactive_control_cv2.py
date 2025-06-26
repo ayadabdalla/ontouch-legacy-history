@@ -3,8 +3,10 @@ import signal
 import sys
 import cv2
 import numpy as np
+from omegaconf import DictConfig, OmegaConf
 from playground.rpc_client import RPCClient
 from pyorbbecsdk import AlignFilter, Config, OBSensorType, OBStreamType, Pipeline
+from sparsh.scripts.digit_force_estimation import demo
 from utils.orbbec_utils import frame_to_bgr_image
 from scipy.spatial.transform import Rotation as R
 from digit_interface import DigitHandler, Digit
@@ -12,7 +14,7 @@ from calibration.kalibr_detector import RealSenseCamera
 import time
 from typing import Optional, Dict, List, Tuple
 import threading
-from sparsh.tactile_ssl.test import DemoForceField
+import hydra
 
 class RobotInteractiveController:
     """
@@ -91,6 +93,7 @@ class RobotInteractiveController:
         self.pipeline: Optional[Pipeline] = None
         self.align_filter: Optional[AlignFilter] = None
         self.digit_sensors: Dict[str, Digit] = {}
+        self.force_controller = None
         
         # RealSense cameras
         self.realsense_cameras: Dict[str, RealSenseCamera] = {}
@@ -154,7 +157,7 @@ class RobotInteractiveController:
         # Setup signal handler
         signal.signal(signal.SIGINT, self._signal_handler)
     
-    def initialize(self) -> bool:
+    def initialize(self,cfg) -> bool:
         """
         Initialize all components of the system.
         
@@ -214,7 +217,7 @@ class RobotInteractiveController:
             # Initialize OpenCV windows
             print("Initializing display windows...")
             self._initialize_opencv_windows()
-            
+            self.force_controller=demo(cfg,self.robot,self.digit_sensors['digit_1'],run_model=False)
             print("Initialization complete!")
             return True
             
@@ -242,11 +245,11 @@ class RobotInteractiveController:
                 print(f"Error loading extrinsics for {camera_name}: {e}")
                 self.camera_extrinsics[camera_name] = np.eye(4)
     
-    def run(self):
+    def run(self,cfg):
         """
         Main execution loop.
         """
-        if not self.initialize():
+        if not self.initialize(cfg):
             print("Failed to initialize system")
             return
         
@@ -673,6 +676,15 @@ class RobotInteractiveController:
                 print(self.robot.call("gripper_close"))
                 self.gripper_state = False
                 return True
+            # adjust gripper with force control
+            elif key == ord('f'):  # Increase gripper force
+                tactile_images = self.force_controller.run_model()
+                if tactile_images is not None:
+                    # convert to numpy array
+                    tactile_images_np = np.array(tactile_images)
+                    print(tactile_images_np.shape)
+                    # append to recordings np array but not in one slot rather concatenate
+                    # self.recordings['digit1_frames'].append(tactile_images)
             
             # Handle mode switches
             elif key == ord('g'):  # Enable guiding mode
@@ -819,7 +831,6 @@ class RobotInteractiveController:
         
         print("Cleanup complete")
 
-
 def main():
     """Main entry point with example usage."""
     # Create controller with all cameras enabled
@@ -828,58 +839,12 @@ def main():
         digit_serials=("D20866", "D20955"),
         enable_recording=True,  # Set to True to enable recording
         window_size=(1920, 1080),
-        enable_realsense=True,   # Enable RealSense cameras
+        enable_realsense=False,   # Enable RealSense cameras
         enable_orbbec=True       # Enable Orbbec camera
     )
-    
+    cfg = OmegaConf.load("sparsh/config/force_estimation.yaml")
     # Run the controller
-    controller.run()
-    import torch
-    import hydra
-    from omegaconf import OmegaConf
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    _GLOBAL_SEED = cfg.seed
-    np.random.seed(_GLOBAL_SEED)
-    torch.manual_seed(_GLOBAL_SEED)
-    torch.backends.cudnn.benchmark = True
-
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    path_outputs = "/home/epon04yc/sparsh/outputs_sparsh/config.yaml"
-    exp_config = f"{path_outputs}/config.yaml"
-
-    test_cfg = cfg.test.copy()
-    data = cfg.data.copy()
-    cfg = OmegaConf.load(exp_config)
-    cfg.data = data
-    cfg.test = test_cfg
-    cfg.paths.output_dir = path_outputs
-    cfg.task.checkpoint_encoder = "/home/epon04yc/sparsh/outputs_sparsh/checkpoints"
-    print(f"Instantiating model <{cfg.task._target_}>")
-    task_name = cfg.experiment_name
-    path_checkpoints = cfg.paths.output_dir + "/checkpoints/"
-    eval_ckpts = sorted(os.listdir(path_checkpoints))
-    eval_ckpts = [ckpt for ckpt in eval_ckpts if ckpt[-4:] == ".pth"]
-    last_ckpt = eval_ckpts[-1] #-3
-
-    cfg.task.checkpoint_task = f"{path_checkpoints}/{last_ckpt}"
-    model = hydra.utils.instantiate(cfg.task)
-    print(f"Testing {task_name}  - {last_ckpt}")
-    demo_partial = hydra.utils.instantiate(cfg.test.demo)
-    demo = demo_partial(device=device, module=model)
-
-    demo.set_test_params(
-        task=task_name,
-        sensor=cfg.sensor,
-        ckpt=last_ckpt,
-        dataset_name=None,
-        path_outputs=cfg.test.path_outputs,
-        config=cfg,
-    )
-
-    demo.run_model()
-    forcefield= DemoForceField(controller.robot)
-    forcefield
-
+    controller.run(cfg)
 
 if __name__ == "__main__":
     main()
