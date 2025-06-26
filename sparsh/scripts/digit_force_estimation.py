@@ -35,7 +35,7 @@ def demo(
         device=device,
         module=model,
         robot=robot,
-        digit_sensor=digit,
+        digit_sensors=digit,
         force_controller_parameters=force_controller_parameters,
     )
 
@@ -61,26 +61,29 @@ def main():
     robot = RPCClient("http://172.29.4.15:8079/RPC2")
     robot.call("set_guiding_mode", True)
     print("Initializing digit sensors...")
-    serial = "D20866"
+    serials = ["D20866", "D20955"]
+    digits = []
     try:
-        digit = Digit(serial)
-        digit.connect()
-        print(f"Digit sensor ({serial}) connected successfully")
+        for serial in serials:
+            digit = Digit(serial)
+            digit.connect()
+            digits.append(digit)
+            print(f"Digit sensor ({serial}) connected successfully")
     except Exception as e:
         print(f"Warning: Failed to initialize digit sensor {serial}: {e}")
     force_controller_parameters = {
-        "kp_slow": 0.005,
-        "kp_fast": 8,
-        "kd": 0.002,
-        "target_normal_max": 0.066,
-        "target_shear_mean": 0.035,
-        "target_shear_max": 0.28,
+        "kp_slow": 0.0025,
+        "kp_fast": 4,
+        "kd": 0.001,
+        "target_normal_max": 2 * (0.062 + 0.0042),
+        "target_shear_mean": 2 * (0.03 + 0.0042),
+        "target_shear_max": 2 * (0.25 + 0.03),
         "delta_error_threshold": 0.005,
         "delta_shear_error_threshold": 0.03,
         "error_threshold": 0.003,
     }
     force_controller = demo(
-        cfg, robot, digit, force_controller_parameters, run_model=False
+        cfg, robot, digits, force_controller_parameters, run_model=False
     )
     while True:
         tactile_images = force_controller.run_model()
