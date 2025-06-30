@@ -244,11 +244,11 @@ class RobotInteractiveController:
             self._initialize_opencv_windows()
             force_controller_parameters = {
                 "kp_slow": 0.0025,
-                "kp_fast": 4,
+                "kp_fast": 8,
                 "kd": 0.001,
-                "target_normal_max": 2 * (0.062 + 0.0042),
-                "target_shear_mean": 2 * (0.03 + 0.0042),
-                "target_shear_max": 2 * (0.25 + 0.03),
+                "target_normal_max": 1 * (0.062 + 0.0045),
+                "target_shear_mean": 1 * (0.03 + 0.0045),
+                "target_shear_max": 1 * (0.25 + 0.03),
                 "delta_error_threshold": 0.005,
                 "delta_shear_error_threshold": 0.03,
                 "error_threshold": 0.003,
@@ -392,7 +392,8 @@ class RobotInteractiveController:
                         (0, 255, 0),
                         2,
                     )
-
+                # convert to BGR for cv2 display
+                display_image = cv2.cvtColor(display_image, cv2.COLOR_RGB2BGR)
                 cv2.imshow(window_name, display_image)
 
     def _create_display_image(self, color_image: np.ndarray) -> np.ndarray:
@@ -942,9 +943,9 @@ def main():
     controller = RobotInteractiveController(
         robot_url="http://172.29.4.15:8079/RPC2",
         digit_serials=("D20866", "D20955"),
-        enable_recording=True,  # Set to True to enable recording
+        enable_recording=False,  # Set to True to enable recording
         window_size=(1920, 1080),
-        enable_realsense=False,  # Enable RealSense cameras
+        enable_realsense=True,  # Enable RealSense cameras
         enable_orbbec=True,  # Enable Orbbec camera
     )
     cfg = OmegaConf.load("sparsh/config/force_estimation.yaml")
