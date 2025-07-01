@@ -39,6 +39,15 @@ while True:
         cv2.waitKey(0)
         if cv2.waitKey(1) != -1:
             break
+        save_images = input("Do you want to save the images? (y/n): ")
+        if save_images.lower() == 'y':
+            # convert to rgb
+            color = cv2.cvtColor(color, cv2.COLOR_BGR2RGB)
+            # save image
+            cv2.imwrite(f"{camera_name}_color.png", color)
+            print("Images saved.")
+        else:
+            print("Images not saved.")
     for camera_name in rs_d405.keys():
         frameset=camera_set2.get_latest_frames()
         depth_be = frameset.frames[camera_name].camera.depth.data
@@ -50,3 +59,9 @@ while True:
         cv2.waitKey(0)
         if cv2.waitKey(1) != -1:
             break
+        save_images = input("Do you want to save the images? (y/n): ")
+        if save_images.lower() == 'y':
+            cv2.imwrite(f"{camera_name}_color.png", color)
+            print("Images saved.")
+        else:
+            print("Images not saved.")
