@@ -605,7 +605,7 @@ class DataManager:
         """Save detection result image"""
         output_path = os.path.splitext(self.args.input)[0] + f"_detected_{frame_index}.png"
         cv2.imwrite(output_path, image)
-        print(f"Detection result saved to {output_path}")
+        # print(f"Detection result saved to {output_path}")
 
 
 class KalibrCalibrationSystem:
@@ -661,7 +661,7 @@ class KalibrCalibrationSystem:
         )
         
         # Initialize robot interface
-        robot_url = "http://172.29.4.15:8000/RPC2"
+        robot_url = "http://172.29.4.15:8079/RPC2"
         self.robot_interface = RobotInterface(robot_url)
         
         # Initialize data manager
@@ -683,22 +683,22 @@ class KalibrCalibrationSystem:
         
         try:
             for i in range(100000):
-                self._process_frame(i)
+                self._process_frame(i,self.robot_interface.robot)
         finally:
             # Cleanup
             self.camera.stop_stream()
     
-    def _process_frame(self, frame_index):
+    def _process_frame(self, frame_index,robot):
         """Process a single frame"""
         cv2.waitKey(1)
-        print(f"Processing frame {frame_index}")
+        # print(f"Processing frame {frame_index}")
         
         # Get image from camera
         image = self.camera.get_image_from_stream(frame_index)
-        # increase image contrast
-        image = cv2.convertScaleAbs(image, alpha=2.0, beta=0)
         # cv2.imshow("Image", image)
-        # cv2.waitKey(0)
+        # cv2.waitKey(1)
+        # increase contrast for apriltag detection
+        image = cv2.convertScaleAbs(image, alpha=1.5, beta=0)
         if image is None:
             print("Error: Failed to retrieve image from camera stream")
             return
@@ -707,13 +707,14 @@ class KalibrCalibrationSystem:
         detected, corners, ids = self.detector.detect(image)
         
         if detected:
-            self._handle_detection(image, corners, ids, frame_index)
+            self._handle_detection(image, corners, ids, frame_index,robot)
         else:
-            print("No target detected in the image")
+            # print("No target detected in the image")
+            pass
     
-    def _handle_detection(self, image, corners, ids, frame_index):
+    def _handle_detection(self, image, corners, ids, frame_index,robot):
         """Handle successful target detection"""
-        print(f"Target detected with {len(corners)} corners")
+        # print(f"Target detected with {len(corners)} corners")
         
         # Draw detections
         result = self.detector.draw_detections(image, corners, ids)
@@ -726,7 +727,7 @@ class KalibrCalibrationSystem:
             
             if success:
                 self._handle_successful_pose_estimation(
-                    result, rvec, tvec, transformation_matrix, frame_index
+                    result, rvec, tvec, transformation_matrix, frame_index,robot
                 )
             else:
                 print("Pose estimation failed")
@@ -736,15 +737,8 @@ class KalibrCalibrationSystem:
             cv2.waitKey(0)
             cv2.destroyAllWindows()
     
-    def _handle_successful_pose_estimation(self, image, rvec, tvec, transformation_matrix, frame_index):
+    def _handle_successful_pose_estimation(self, image, rvec, tvec, transformation_matrix, frame_index,robot):
         """Handle successful pose estimation"""
-        print("Pose estimation successful")
-        print("Translation vector (camera to board):")
-        print(tvec)
-        print("Rotation vector (camera to board):")
-        print(rvec)
-        print("Transformation matrix (camera to board):")
-        print(transformation_matrix)
         
         # Draw pose axes
         result = self.detector.draw_pose_axes(image, rvec, tvec)
@@ -753,12 +747,24 @@ class KalibrCalibrationSystem:
         timestamp = int(time.time() * 100)
         
         # Save data if enough time has passed
-        if timestamp - self.previous_timestamp >= 1:
+        velocities = robot.call("get_joint_velocity")["joint_velocity"]
+        stopped = np.all(np.abs(velocities) < 0.004)
+        # if timestamp - self.previous_timestamp >= 1:
+        if stopped:
             pose = self.robot_interface.get_pose_matrix()
             if pose is not None:
                 print(f"Robot pose: {pose}")
+                print("Pose estimation successful")
+                print("Translation vector (camera to board):")
+                print(tvec)
+                print("Rotation vector (camera to board):")
+                print(rvec)
+                print("Transformation matrix (camera to board):")
+                print(transformation_matrix)
                 self.data_manager.save_transformation_matrix(transformation_matrix, timestamp)
                 self.data_manager.save_robot_pose(pose, timestamp)
+                cv2.imshow("detection_result", result)
+                cv2.waitKey(1)
             self.previous_timestamp = timestamp
         
         # Save result image

@@ -99,7 +99,7 @@ init = np.zeros(14)
 init[0] = 0  # x position
 init[1] = 0  # y position
 init[2] = 0  # z position
-init[3:7] = [0, 0, 0, 1]  # identity quaternion
+init[3:7] = [0, 0, 1, 0]  # identity quaternion
 
 # Initialize marker_board pose (h_T_m) - assuming marker_board is roughly in front of TCP
 init[7] = 0   # x position
@@ -120,7 +120,7 @@ res = minimize(
     bounds=bnds, 
     constraints=constraints,
     tol=1e-8, 
-    options={'maxiter': 10000}
+    options={'maxiter': 100000}
 )
 
 # Extract results

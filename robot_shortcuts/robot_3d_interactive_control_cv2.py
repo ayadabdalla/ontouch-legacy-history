@@ -3,23 +3,20 @@ import signal
 import sys
 import cv2
 import numpy as np
-from omegaconf import DictConfig, OmegaConf
+from omegaconf import OmegaConf
 from playground.rpc_client import RPCClient
 from pyorbbecsdk import AlignFilter, Config, OBSensorType, OBStreamType, Pipeline
-from sparsh.scripts.digit_force_estimation import demo
 from utils.orbbec_utils import frame_to_bgr_image
 from scipy.spatial.transform import Rotation as R
-from digit_interface import DigitHandler, Digit
+from digit_interface import Digit
 from calibration.kalibr_detector import RealSenseCamera
 import time
-from typing import Optional, Dict, List, Tuple
-import threading
-import hydra
+from typing import Optional, Dict, Tuple
 
 
 class RobotInteractiveController:
     """
-    Interactive robot controller with camera visualization and optional recording.
+    Interactive robot controller with camera visualization, optional recording, and SAM2 segmentation.
     Uses OpenCV for display - works well over SSH X forwarding.
 
     Features:
@@ -28,6 +25,7 @@ class RobotInteractiveController:
     - Optional data recording for later analysis
     - Dual digit sensor integration
     - Multi-camera support with synchronized display
+    - SAM2 object segmentation with point prompts
     """
 
     # Constants
@@ -38,6 +36,8 @@ class RobotInteractiveController:
 
     # Camera intrinsics (Orbbec)
     CAMERA_INTRINSICS = {"fx": 1124.38, "fy": 1123.93, "cx": 951.31, "cy": 543.694}
+    # Camera intrinsics (RealSense)
+    REALSENSE_INTRINSICS = {"cx": 647.126, "cy": 367.059, "fx": 910.16, "fy": 910.504}
 
     # Camera extrinsics paths
     CAMERA_EXTRINSICS_PATHS = {
@@ -82,6 +82,9 @@ class RobotInteractiveController:
         window_size: Tuple[int, int] = (1920, 1080),
         enable_realsense: bool = True,
         enable_orbbec: bool = True,
+        enable_sam2: bool = True,
+        sam2_model_cfg: str = "sam2.1_hiera_l.yaml",
+        sam2_checkpoint: str = None,
     ):
         """
         Initialize the robot controller.
@@ -93,6 +96,9 @@ class RobotInteractiveController:
             window_size: Size of the display window (width, height)
             enable_realsense: Whether to enable RealSense cameras
             enable_orbbec: Whether to enable Orbbec camera
+            enable_sam2: Whether to enable SAM2 segmentation
+            sam2_model_cfg: SAM2 model configuration file
+            sam2_checkpoint: Path to SAM2 checkpoint
         """
         self.robot_url = robot_url
         self.digit_serials = digit_serials
@@ -100,6 +106,9 @@ class RobotInteractiveController:
         self.window_size = window_size
         self.enable_realsense = enable_realsense
         self.enable_orbbec = enable_orbbec
+        self.enable_sam2 = enable_sam2
+        self.sam2_model_cfg = sam2_model_cfg
+        self.sam2_checkpoint = sam2_checkpoint
 
         # Initialize components
         self.robot: Optional[RPCClient] = None
@@ -120,6 +129,10 @@ class RobotInteractiveController:
         self.running: bool = False
         self.current_color_image: Optional[np.ndarray] = None
         self.active_camera: str = "orbbec"  # Default active camera for mouse control
+        
+        # Segmentation state
+        self.segmentation_mode: bool = False
+        self.show_segmentation: bool = False
 
         # Camera images storage
         self.camera_images: Dict[str, np.ndarray] = {}
@@ -128,6 +141,7 @@ class RobotInteractiveController:
         # OpenCV window names
         self.main_window = "Robot Interactive Controller"
         self.depth_window = "Depth View"
+        self.segmentation_window = "Segmentation View"
         self.realsense_windows = {
             "rs_1": "RealSense Camera 1",
             "rs_2": "RealSense Camera 2",
@@ -151,6 +165,8 @@ class RobotInteractiveController:
                 "rs2_depth_scale": [],
                 "gripper_state": [],
                 "active_camera": [],
+                "segmentation_masks": [],  # New: store segmentation masks
+                "segmentation_points": [],  # New: store segmentation points
                 "metadata": {},
             }
             if enable_recording
@@ -168,6 +184,10 @@ class RobotInteractiveController:
             "1/2/3 - Switch active camera (Orbbec/RS1/RS2)",
             "ESC - Home robot",
             "Mouse click - Move to clicked point",
+            "V - Toggle segmentation mode",
+            "C - Clear segmentation points",
+            "X - Toggle segmentation overlay",
+            "Right click - Add background point (segmentation)",
             "Press 'e' to quit",
         ]
 
@@ -253,6 +273,13 @@ class RobotInteractiveController:
                 "delta_shear_error_threshold": 0.03,
                 "error_threshold": 0.003,
             }
+            # SAM2 segmentation
+            from sam.src.sam2_class import SAM2Segmentator
+            self.sam2_segmentator = None
+            if self.enable_sam2:
+                self.sam2_segmentator = SAM2Segmentator(self.sam2_model_cfg, self.sam2_checkpoint)
+            from sparsh.scripts.digit_force_estimation import demo
+
             self.force_controller = demo(
                 cfg,
                 self.robot,
@@ -260,6 +287,13 @@ class RobotInteractiveController:
                 force_controller_parameters,
                 run_model=False,
             )
+            
+            # Print SAM2 status
+            if self.enable_sam2 and self.sam2_segmentator and self.sam2_segmentator.predictor:
+                print("SAM2 segmentation initialized successfully")
+            elif self.enable_sam2:
+                print("Warning: SAM2 segmentation requested but not available")
+            
             print("Initialization complete!")
             return True
 
@@ -346,11 +380,15 @@ class RobotInteractiveController:
                             if self.active_camera == name:
                                 self.current_color_image = image.copy()
                                 # RealSense doesn't provide depth in this setup
-                                self.depth_data = None
+                                self.depth_data = self.camera_depth_data[name]
                             break
                     except Exception as e:
                         print(f"Error getting image from {name}: {e}")
                         continue
+
+        # # Update SAM2 with current image
+        # if self.enable_sam2 and self.sam2_segmentator and self.current_color_image is not None:
+        #     self.sam2_segmentator.set_image(self.current_color_image)
 
         # Create and display main view
         if self.current_color_image is not None:
@@ -362,6 +400,10 @@ class RobotInteractiveController:
             depth_colormap = self._create_depth_colormap(self.depth_data)
             cv2.imshow(self.depth_window, depth_colormap)
 
+        # Display segmentation view
+        if self.enable_sam2 and self.show_segmentation and self.sam2_segmentator:
+            self._display_segmentation_view()
+
         # Display individual camera feeds
         self._display_individual_camera_feeds()
 
@@ -371,6 +413,21 @@ class RobotInteractiveController:
 
         # Display digit frames
         self._display_digit_frames()
+
+    def _display_segmentation_view(self):
+        """Display streaming segmentation overlay in separate window."""
+        if not self.sam2_segmentator or self.current_color_image is None:
+            return
+
+        # Only display overlay if streaming is active
+        if hasattr(self, "sam2_streaming_started") and self.sam2_streaming_started:
+            overlay = self.sam2_segmentator.update_stream_frame(self.current_color_image, obj_id=1)
+        else:
+            overlay = self.current_color_image.copy()
+
+        if overlay is not None:
+            cv2.imshow(self.segmentation_window, overlay)
+
 
     def _display_individual_camera_feeds(self):
         """Display individual camera feeds in separate windows."""
@@ -402,7 +459,7 @@ class RobotInteractiveController:
 
         # Add semi-transparent overlay for instructions
         overlay = display_image.copy()
-        cv2.rectangle(overlay, (10, 10), (450, 350), (0, 0, 0), -1)
+        cv2.rectangle(overlay, (10, 10), (450, 400), (0, 0, 0), -1)
         display_image = cv2.addWeighted(display_image, 0.8, overlay, 0.2, 0)
 
         # Add instruction text
@@ -434,6 +491,8 @@ class RobotInteractiveController:
                 f"Robot Position: [{pose[0][3]:.3f}, {pose[1][3]:.3f}, {pose[2][3]:.3f}]",
                 f"Gripper Width: {gripper_width:.3f}",
                 f"Recording: {'ON' if self.enable_recording else 'OFF'}",
+                f"Segmentation Mode: {'ON' if self.segmentation_mode else 'OFF'}",
+                f"SAM2: {'Available' if (self.enable_sam2 and self.sam2_segmentator and self.sam2_segmentator.predictor) else 'Unavailable'}",
             ]
 
             y_offset += 20
@@ -538,6 +597,17 @@ class RobotInteractiveController:
             self.recordings["gripper_state"].append(self.gripper_state)
             self.recordings["active_camera"].append(self.active_camera)
 
+            # Record segmentation data
+            if self.enable_sam2 and self.sam2_segmentator:
+                best_mask = self.sam2_segmentator.get_best_mask()
+                self.recordings["segmentation_masks"].append(best_mask)
+                self.recordings["segmentation_points"].append(
+                    self.sam2_segmentator.segmentation_points.copy()
+                )
+            else:
+                self.recordings["segmentation_masks"].append(None)
+                self.recordings["segmentation_points"].append([])
+
             # Record Orbbec data
             if "orbbec" in self.camera_images:
                 self.recordings["orbbec_color_images"].append(
@@ -595,6 +665,12 @@ class RobotInteractiveController:
         """Initialize OpenCV windows with mouse callback."""
         cv2.namedWindow(self.main_window, cv2.WINDOW_NORMAL)
         cv2.namedWindow(self.depth_window, cv2.WINDOW_NORMAL)
+        
+        # Initialize segmentation window if SAM2 is enabled
+        if self.enable_sam2:
+            cv2.namedWindow(self.segmentation_window, cv2.WINDOW_NORMAL)
+            cv2.resizeWindow(self.segmentation_window, 640, 480)
+            
         # Initialize RealSense windows
         for window_name in self.realsense_windows.values():
             cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
@@ -610,20 +686,66 @@ class RobotInteractiveController:
         # Position windows
         cv2.moveWindow(self.main_window, 0, 0)
         cv2.moveWindow(self.depth_window, self.window_size[0] + 10, 0)
+        
+        # Position segmentation window if enabled
+        if self.enable_sam2:
+            cv2.moveWindow(self.segmentation_window, self.window_size[0] + 10, 500)
 
         # Position RealSense windows
         for i, window_name in enumerate(self.realsense_windows.values()):
             cv2.moveWindow(window_name, 650 * i, 500)
 
     def _mouse_callback(self, event, x, y, flags, param):
-        """Handle mouse clicks for point-and-click movement."""
+        """Handle mouse clicks for point-and-click movement and segmentation."""
+        if self.segmentation_mode and self.enable_sam2 and self.sam2_segmentator:
+            if event == cv2.EVENT_LBUTTONDOWN:
+                print(f"Added foreground point at ({x}, {y})")
+
+                # If not already started, begin streaming segmentation
+                if not hasattr(self, "sam2_streaming_started") or not self.sam2_streaming_started:
+                    self.sam2_segmentator.start_streaming_prompt(
+                        frame=self.current_color_image,  # This must be set in your main loop
+                        points=[(x, y)],
+                        labels=[1],
+                        obj_id=1
+                    )
+                    self.sam2_streaming_started = True
+                    print("Started SAM2 streaming segmentation.")
+                else:
+                    # Inject new point prompt mid-stream (optional feature)
+                    self.sam2_segmentator.video_predictor.add_new_points_or_box(
+                        self.sam2_segmentator.video_state,
+                        frame_idx=self.sam2_segmentator.current_frame_idx - 1,
+                        obj_id=1,
+                        points=[(x, y)],
+                        labels=[1]
+                    )
+                    print("Added new foreground prompt during streaming.")
+
+            elif event == cv2.EVENT_RBUTTONDOWN:
+                print(f"Added background point at ({x}, {y})")
+                if hasattr(self, "sam2_streaming_started") and self.sam2_streaming_started:
+                    self.sam2_segmentator.video_predictor.add_new_points_or_box(
+                        self.sam2_segmentator.video_state,
+                        frame_idx=self.sam2_segmentator.current_frame_idx - 1,
+                        obj_id=1,
+                        points=[(x, y)],
+                        labels=[0]
+                    )
+                    print("Added background prompt during streaming.")
+
+            
+        # Original mouse functionality for point-and-click movement
         if event != cv2.EVENT_LBUTTONDOWN:
             return
 
         # Only allow mouse control with Orbbec camera (has depth data)
-        if self.active_camera != "orbbec" or self.depth_data is None:
+        # if self.active_camera != "orbbec" or self.depth_data is None:
+        if self.depth_data is None:
             print("Mouse control only available with Orbbec camera (has depth data)")
             return
+        if self.active_camera == "rs_1":
+            self.depth_data = self.depth_data/10
 
         try:
             # Get window size to convert coordinates
@@ -649,6 +771,7 @@ class RobotInteractiveController:
 
             if pixel_z <= 250 or pixel_z >= 5000:
                 print("Invalid depth value")
+                print(f"Depth at ({pixel_x}, {pixel_y}): {pixel_z} mm")
                 return
 
             # Use the appropriate camera extrinsics
@@ -657,17 +780,30 @@ class RobotInteractiveController:
             )
 
             # Calculate 3D position
-            translation = [
-                (pixel_x - self.CAMERA_INTRINSICS["cx"])
-                * pixel_z
-                / self.CAMERA_INTRINSICS["fx"]
-                / 1000.0,
-                (pixel_y - self.CAMERA_INTRINSICS["cy"])
-                * pixel_z
-                / self.CAMERA_INTRINSICS["fy"]
-                / 1000.0,
-                pixel_z / 1000.0,
-            ]
+            if self.active_camera == "orbbec":
+                translation = [
+                    (pixel_x - self.CAMERA_INTRINSICS["cx"])
+                    * pixel_z
+                    / self.CAMERA_INTRINSICS["fx"]
+                    / 1000.0,
+                    (pixel_y - self.CAMERA_INTRINSICS["cy"])
+                    * pixel_z
+                    / self.CAMERA_INTRINSICS["fy"]
+                    / 1000.0,
+                    pixel_z / 1000.0,
+                ]
+            elif self.active_camera in self.realsense_cameras:
+                translation = [
+                    (pixel_x - self.REALSENSE_INTRINSICS["cx"])
+                    * pixel_z
+                    / self.REALSENSE_INTRINSICS["fx"]
+                    / 1000.0,
+                    (pixel_y - self.REALSENSE_INTRINSICS["cy"])
+                    * pixel_z
+                    / self.REALSENSE_INTRINSICS["fy"]
+                    / 1000.0,
+                    pixel_z / 1000.0,
+                ]
 
             # Apply camera extrinsics
             translation = (
@@ -710,6 +846,9 @@ class RobotInteractiveController:
                 if "rs_1" in self.realsense_cameras:
                     self.active_camera = "rs_1"
                     print("Switched to RealSense camera 1")
+                    # resize main window to match RealSense camera resolution
+                    if self.current_color_image is not None:
+                        cv2.resizeWindow(self.main_window, self.current_color_image.shape[1], self.current_color_image.shape[0])
                 return True
             elif key == ord("3"):
                 if "rs_2" in self.realsense_cameras:
@@ -722,6 +861,24 @@ class RobotInteractiveController:
                 print("ESC pressed, homing robot...")
                 print(self.robot.call("home_robot"))
                 return True
+
+            # SAM2 segmentation controls
+            if self.enable_sam2:
+                if key == ord("v"):  # Toggle segmentation mode
+                    self.segmentation_mode = not self.segmentation_mode
+                    print(f"Segmentation mode {'enabled' if self.segmentation_mode else 'disabled'}")
+                    return True
+                elif key == ord("c"):  # Clear segmentation points
+                    if self.sam2_segmentator:
+                        self.sam2_segmentator.clear_points()
+                        print("Cleared all segmentation points")
+                    return True
+                elif key == ord("x"):  # Toggle segmentation overlay
+                    self.show_segmentation = not self.show_segmentation
+                    print(f"Segmentation overlay {'shown' if self.show_segmentation else 'hidden'}")
+                    if not self.show_segmentation:
+                        cv2.destroyWindow(self.segmentation_window)
+                    return True
 
             # Check if robot is moving
             if not self._is_robot_stationary():
@@ -947,6 +1104,8 @@ def main():
         window_size=(1920, 1080),
         enable_realsense=True,  # Enable RealSense cameras
         enable_orbbec=True,  # Enable Orbbec camera
+        enable_sam2=False,  # Enable SAM2 segmentation
+        sam2_checkpoint="/mnt/dataset_drive/ayad/phantom-touch/models/sam2/checkpoints/sam2.1_hiera_large.pt"  # Path to SAM2 checkpoint
     )
     cfg = OmegaConf.load("sparsh/config/force_estimation.yaml")
     # Run the controller
