@@ -29,50 +29,40 @@ class RobotInteractiveController:
     """
 
     # Constants
-    MIN_DEPTH = 20  # mm
-    MAX_DEPTH = 10000  # mm
+    # Depth range constants (adjusted based on camera type), data from official documentation
+    MIN_DEPTH = {
+        "orbbec": 500,  # mm
+        "rs_D435": 280,  # mm
+    }
+    MAX_DEPTH = {
+        "orbbec": 3860,  # mm
+        "rs_D435": 10000,  # mm
+    }
+
     CONTROL_INCREMENT = 0.02  # Amount to move joints per keypress
     ROTATION_INCREMENT = 0.1  # Amount to rotate joints per keypress
 
-    # Camera intrinsics (Orbbec)
-    CAMERA_INTRINSICS = {"fx": 1124.38, "fy": 1123.93, "cx": 951.31, "cy": 543.694}
-    # Camera intrinsics (RealSense)
-    REALSENSE_INTRINSICS = {"cx": 647.126, "cy": 367.059, "fx": 910.16, "fy": 910.504}
+    # Camera intrinsics
+    CAMERA_INTRINSICS = {
+        "orbbec": {"fx": 1124.38, "fy": 1123.93, "cx": 951.31, "cy": 543.694},
+        "rs_D435": {"cx": 324.75, "cy": 244.7, "fx": 606.77, "fy": 607},
+    }
+
+    CAMERA_RESOLUTIONS = {
+        "orbbec": (1920, 1080),  # Orbbec camera resolution
+        "rs_D435": (640, 480),  # RealSense D435 resolution
+        "rs_D405": (640, 480),  # RealSense D405 resolution
+    }
 
     # Camera extrinsics paths
     CAMERA_EXTRINSICS_PATHS = {
-        "rsd435": "/home/epon04yc/ontouch/calibration/data/realsense_opposite/robotbase_camera_transform_realsense_opposite_fr4.npy",
+        "rs_D435": "/home/epon04yc/ontouch/calibration/data/realsense_opposite/robotbase_camera_transform_realsense_opposite_fr4.npy",
         "orbbec": "/home/epon04yc/ontouch/calibration/data/orbbec/robotbase_camera_transform_orbbec_fr4.npy",
-        "rsd405": "/home/epon04yc/ontouch/calibration/data/realsense/robotbase_camera_transform_realsense_fr4.npy",
+        "rs_D405": "/home/epon04yc/ontouch/calibration/data/realsense/robotbase_camera_transform_realsense_fr4.npy",
     }
 
-    # Orbbec camera extrinsics (existing)
-    ORBBEC_EXTRINSICS = np.array(
-        [
-            [
-                -0.03704623734200401,
-                -0.9991748636603652,
-                -0.016648367129863853,
-                0.600499526933282,
-            ],
-            [
-                -0.9992803240078048,
-                0.03717572248106788,
-                -0.007536558157928927,
-                -0.19401345904144687,
-            ],
-            [
-                0.008149254546099802,
-                0.016357184577470783,
-                -0.9998330021373778,
-                1.2010664435328204,
-            ],
-            [0, 0, 0, 1],
-        ]
-    )
-
     # RealSense camera serial numbers
-    REALSENSE_SERIALS = {"rs_1": "244222071045", "rs_2": "218622278131"}
+    REALSENSE_SERIALS = {"rs_D435": "244222071045", "rs_D405": "218622278131"}
 
     def __init__(
         self,
@@ -137,14 +127,15 @@ class RobotInteractiveController:
         # Camera images storage
         self.camera_images: Dict[str, np.ndarray] = {}
         self.camera_depth_data: Dict[str, np.ndarray] = {}
+        self.camera_depth_data_scale: Dict[str, float] = {}
 
         # OpenCV window names
         self.main_window = "Robot Interactive Controller"
         self.depth_window = "Depth View"
         self.segmentation_window = "Segmentation View"
         self.realsense_windows = {
-            "rs_1": "RealSense Camera 1",
-            "rs_2": "RealSense Camera 2",
+            "rs_D435": "RealSense Camera 1",
+            "rs_D405": "RealSense Camera 2",
         }
 
         # Recording data
@@ -157,12 +148,12 @@ class RobotInteractiveController:
                 "digit2_frames": [],
                 "orbbec_color_images": [],
                 "orbbec_depth_data": [],
-                "rs1_color_images": [],
-                "rs2_color_images": [],
-                "rs1_depth_data": [],
-                "rs2_depth_data": [],
-                "rs1_depth_scale": [],
-                "rs2_depth_scale": [],
+                "rsD435_color_images": [],
+                "rsD405_color_images": [],
+                "rsD435_depth_data": [],
+                "rsD405_depth_data": [],
+                "rsD435_depth_scale": [],
+                "rsD405_depth_scale": [],
                 "gripper_state": [],
                 "active_camera": [],
                 "segmentation_masks": [],  # New: store segmentation masks
@@ -243,21 +234,32 @@ class RobotInteractiveController:
                         print(
                             f"RealSense camera {name} ({serial}) initialized successfully"
                         )
+                        # get camera intrinsics
+                        intrinsics = rs_camera.get_intrinsics()
+                        print(f"Intrinsics for {name}: {intrinsics}")
+                        self.CAMERA_INTRINSICS[name] = {
+                            "fx": intrinsics["fx"],
+                            "fy": intrinsics["fy"],
+                            "cx": intrinsics["ppx"],
+                            "cy": intrinsics["ppy"],
+                        }
+                        
+
                     except Exception as e:
                         print(
                             f"Warning: Failed to initialize RealSense camera {name} ({serial}): {e}"
                         )
 
             # Initialize digit sensors
-            print("Initializing digit sensors...")
-            for i, serial in enumerate(self.digit_serials):
-                try:
-                    digit = Digit(serial)
-                    digit.connect()
-                    self.digit_sensors[f"digit_{i+1}"] = digit
-                    print(f"Digit sensor {i+1} ({serial}) connected successfully")
-                except Exception as e:
-                    print(f"Warning: Failed to initialize digit sensor {serial}: {e}")
+            # print("Initializing digit sensors...")
+            # for i, serial in enumerate(self.digit_serials):
+            #     try:
+            #         digit = Digit(serial)
+            #         digit.connect()
+            #         self.digit_sensors[f"digit_{i+1}"] = digit
+            #         print(f"Digit sensor {i+1} ({serial}) connected successfully")
+            #     except Exception as e:
+            #         print(f"Warning: Failed to initialize digit sensor {serial}: {e}")
 
             # Initialize OpenCV windows
             print("Initializing display windows...")
@@ -280,13 +282,13 @@ class RobotInteractiveController:
                 self.sam2_segmentator = SAM2Segmentator(self.sam2_model_cfg, self.sam2_checkpoint)
             from sparsh.scripts.digit_force_estimation import demo
 
-            self.force_controller = demo(
-                cfg,
-                self.robot,
-                [self.digit_sensors["digit_1"], self.digit_sensors["digit_2"]],
-                force_controller_parameters,
-                run_model=False,
-            )
+            # self.force_controller = demo(
+            #     cfg,
+            #     self.robot,
+            #     [self.digit_sensors["digit_1"], self.digit_sensors["digit_2"]],
+            #     force_controller_parameters,
+            #     run_model=False,
+            # )
             
             # Print SAM2 status
             if self.enable_sam2 and self.sam2_segmentator and self.sam2_segmentator.predictor:
@@ -303,9 +305,6 @@ class RobotInteractiveController:
 
     def _load_camera_extrinsics(self):
         """Load camera extrinsics matrices from files."""
-        # Load Orbbec extrinsics
-        self.camera_extrinsics["orbbec"] = self.ORBBEC_EXTRINSICS
-
         # Load RealSense extrinsics
         for camera_name, path in self.CAMERA_EXTRINSICS_PATHS.items():
             try:
@@ -313,6 +312,7 @@ class RobotInteractiveController:
                     extrinsics = np.load(path)
                     self.camera_extrinsics[camera_name] = extrinsics
                     print(f"Loaded extrinsics for {camera_name}")
+                    print(extrinsics)
                 else:
                     print(
                         f"Warning: Extrinsics file not found for {camera_name}: {path}"
@@ -374,13 +374,14 @@ class RobotInteractiveController:
                         if image is not None and depth is not None:
                             self.camera_images[name] = image
                             self.camera_depth_data[name] = depth
-                            self.camera_depth_data[name + "_scale"] = scale
+                            self.camera_depth_data_scale[name] = scale
 
                             # Update main display if this RealSense is active camera
                             if self.active_camera == name:
                                 self.current_color_image = image.copy()
                                 # RealSense doesn't provide depth in this setup
                                 self.depth_data = self.camera_depth_data[name]
+                                # breakpoint()
                             break
                     except Exception as e:
                         print(f"Error getting image from {name}: {e}")
@@ -525,7 +526,7 @@ class RobotInteractiveController:
         """Create colorized depth visualization."""
         # Normalize depth data for visualization
         depth_normalized = np.zeros_like(depth_data, dtype=np.uint8)
-        valid_depth = (depth_data > self.MIN_DEPTH) & (depth_data < self.MAX_DEPTH)
+        valid_depth = (depth_data > self.MIN_DEPTH[self.active_camera]) & (depth_data < self.MAX_DEPTH[self.active_camera])
 
         if np.any(valid_depth):
             depth_min = np.min(depth_data[valid_depth])
@@ -573,7 +574,7 @@ class RobotInteractiveController:
 
             depth_data = depth_data.astype(np.float32)
             depth_data = np.where(
-                (depth_data > self.MIN_DEPTH) & (depth_data < self.MAX_DEPTH),
+                (depth_data > self.MIN_DEPTH["orbbec"]) & (depth_data < self.MAX_DEPTH["orbbec"]),
                 depth_data,
                 0,
             )
@@ -624,7 +625,7 @@ class RobotInteractiveController:
                 self.recordings["orbbec_depth_data"].append(None)
 
             # Record RealSense data
-            for i, rs_name in enumerate(["rs_1", "rs_2"], 1):
+            for i, rs_name in enumerate(["rs_D435", "rs_D405"], 1):
                 key = f"rs{i}_color_images"
                 if rs_name in self.camera_images:
                     self.recordings[key].append(self.camera_images[rs_name])
@@ -637,7 +638,7 @@ class RobotInteractiveController:
 
                 key = f"rs{i}_depth_scale"
                 if rs_name in self.camera_depth_data:
-                    scale = self.camera_depth_data[rs_name + "_scale"]
+                    scale = self.camera_depth_data_scale[rs_name]
                     self.recordings[key].append(scale)
 
             # Record digit frames if available
@@ -659,7 +660,8 @@ class RobotInteractiveController:
                 frame = digit.get_frame()
                 cv2.imshow(f"Digit {i+1}", frame)
             except Exception as e:
-                print(f"Error displaying frame from {key}: {e}")
+                # print(f"Error displaying frame from {key}: {e}")
+                pass
 
     def _initialize_opencv_windows(self):
         """Initialize OpenCV windows with mouse callback."""
@@ -677,7 +679,7 @@ class RobotInteractiveController:
             cv2.resizeWindow(window_name, 640, 480)
 
         # Resize main windows
-        cv2.resizeWindow(self.main_window, self.window_size[0], self.window_size[1])
+        cv2.resizeWindow(self.main_window, self.window_size[self.active_camera][0], self.window_size[self.active_camera][1])
         cv2.resizeWindow(self.depth_window, 640, 480)
 
         # Set mouse callback for main window
@@ -685,11 +687,11 @@ class RobotInteractiveController:
 
         # Position windows
         cv2.moveWindow(self.main_window, 0, 0)
-        cv2.moveWindow(self.depth_window, self.window_size[0] + 10, 0)
+        cv2.moveWindow(self.depth_window, self.window_size[self.active_camera][0] + 10, 0)
         
         # Position segmentation window if enabled
         if self.enable_sam2:
-            cv2.moveWindow(self.segmentation_window, self.window_size[0] + 10, 500)
+            cv2.moveWindow(self.segmentation_window, self.window_size[self.active_camera][0] + 10, 500)
 
         # Position RealSense windows
         for i, window_name in enumerate(self.realsense_windows.values()):
@@ -739,13 +741,12 @@ class RobotInteractiveController:
         if event != cv2.EVENT_LBUTTONDOWN:
             return
 
-        # Only allow mouse control with Orbbec camera (has depth data)
-        # if self.active_camera != "orbbec" or self.depth_data is None:
+        # Only allow mouse control when depth data is available
         if self.depth_data is None:
-            print("Mouse control only available with Orbbec camera (has depth data)")
+            print("Mouse control not available, no depth data")
             return
-        if self.active_camera == "rs_1":
-            self.depth_data = self.depth_data/10
+        # if self.active_camera == "rs_D435": #TODO: remove scale hardcode
+        #     self.depth_data = self.depth_data
 
         try:
             # Get window size to convert coordinates
@@ -755,8 +756,8 @@ class RobotInteractiveController:
             img_height, img_width = self.current_color_image.shape[:2]
 
             # Convert window coordinates to image coordinates
-            pixel_x = int(x * img_width / self.window_size[0])
-            pixel_y = int(y * img_height / self.window_size[1])
+            pixel_x = int(x * img_width / self.window_size[self.active_camera][0])
+            pixel_y = int(y * img_height / self.window_size[self.active_camera][1])
 
             if (
                 pixel_y < 0
@@ -768,8 +769,7 @@ class RobotInteractiveController:
                 return
 
             pixel_z = self.depth_data[pixel_y, pixel_x]
-
-            if pixel_z <= 250 or pixel_z >= 5000:
+            if pixel_z <= self.MIN_DEPTH[self.active_camera] or pixel_z >= self.MAX_DEPTH[self.active_camera]:
                 print("Invalid depth value")
                 print(f"Depth at ({pixel_x}, {pixel_y}): {pixel_z} mm")
                 return
@@ -780,30 +780,18 @@ class RobotInteractiveController:
             )
 
             # Calculate 3D position
-            if self.active_camera == "orbbec":
-                translation = [
-                    (pixel_x - self.CAMERA_INTRINSICS["cx"])
-                    * pixel_z
-                    / self.CAMERA_INTRINSICS["fx"]
-                    / 1000.0,
-                    (pixel_y - self.CAMERA_INTRINSICS["cy"])
-                    * pixel_z
-                    / self.CAMERA_INTRINSICS["fy"]
-                    / 1000.0,
-                    pixel_z / 1000.0,
-                ]
-            elif self.active_camera in self.realsense_cameras:
-                translation = [
-                    (pixel_x - self.REALSENSE_INTRINSICS["cx"])
-                    * pixel_z
-                    / self.REALSENSE_INTRINSICS["fx"]
-                    / 1000.0,
-                    (pixel_y - self.REALSENSE_INTRINSICS["cy"])
-                    * pixel_z
-                    / self.REALSENSE_INTRINSICS["fy"]
-                    / 1000.0,
-                    pixel_z / 1000.0,
-                ]
+            breakpoint()
+            translation = [
+                (pixel_x - self.CAMERA_INTRINSICS[self.active_camera]["cx"])
+                * pixel_z
+                / self.CAMERA_INTRINSICS[self.active_camera]["fx"]
+                / 1000.0,
+                (pixel_y - self.CAMERA_INTRINSICS[self.active_camera]["cy"])
+                * pixel_z
+                / self.CAMERA_INTRINSICS[self.active_camera]["fy"]
+                / 1000.0,
+                pixel_z / 1000.0,
+            ]
 
             # Apply camera extrinsics
             translation = (
@@ -841,19 +829,20 @@ class RobotInteractiveController:
                 if self.enable_orbbec:
                     self.active_camera = "orbbec"
                     print("Switched to Orbbec camera")
+                    cv2.resizeWindow(self.main_window, self.CAMERA_RESOLUTIONS["orbbec"][0], self.CAMERA_RESOLUTIONS["orbbec"][1])
                 return True
             elif key == ord("2"):
-                if "rs_1" in self.realsense_cameras:
-                    self.active_camera = "rs_1"
+                if "rs_D435" in self.realsense_cameras:
+                    self.active_camera = "rs_D435"
                     print("Switched to RealSense camera 1")
                     # resize main window to match RealSense camera resolution
-                    if self.current_color_image is not None:
-                        cv2.resizeWindow(self.main_window, self.current_color_image.shape[1], self.current_color_image.shape[0])
+                    cv2.resizeWindow(self.main_window,self.CAMERA_RESOLUTIONS["rs_D435"][0], self.CAMERA_RESOLUTIONS["rs_D435"][1])
                 return True
             elif key == ord("3"):
-                if "rs_2" in self.realsense_cameras:
-                    self.active_camera = "rs_2"
+                if "rs_D405" in self.realsense_cameras:
+                    self.active_camera = "rs_D405"
                     print("Switched to RealSense camera 2")
+                    cv2.resizeWindow(self.main_window, self.CAMERA_RESOLUTIONS["rs_D405"][0], self.CAMERA_RESOLUTIONS["rs_D405"][1])
                 return True
 
             # Home robot on ESC
@@ -1099,9 +1088,10 @@ def main():
     # Create controller with all cameras enabled
     controller = RobotInteractiveController(
         robot_url="http://172.29.4.15:8079/RPC2",
-        digit_serials=("D20866", "D20955"),
+        # digit_serials=("D20866", "D20955"),
+        digit_serials=None,
         enable_recording=False,  # Set to True to enable recording
-        window_size=(1920, 1080),
+        window_size={"orbbec":(1920, 1080),"rs_D435":(640, 480),"rs_D405":(640, 480)},  # Set window size for each camera
         enable_realsense=True,  # Enable RealSense cameras
         enable_orbbec=True,  # Enable Orbbec camera
         enable_sam2=False,  # Enable SAM2 segmentation

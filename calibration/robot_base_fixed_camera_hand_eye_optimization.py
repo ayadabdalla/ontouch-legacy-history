@@ -1,6 +1,8 @@
 import sys
 from scipy.optimize import minimize
 import numpy as np
+from scipy.spatial.transform import Rotation as R
+
 import os
 from utils.transformations import (
     inverse_transform,
@@ -51,11 +53,30 @@ print(f"Loaded {len(Ts_tcp_in_robot)} transforms from robot to marker board")
 # invert all markers to camera transforms
 c_T_ms = Ts_marker_board_in_camera
 r_T_hs = Ts_tcp_in_robot
+# def pose_loss(a, b):
+#     a_T_b = inverse_transform(a).dot(b)
+#     rel_pos, rel_orn = matrix_to_pos_orn(a_T_b)
+#     print(f"orientation error: {np.sqrt((rel_orn**2).sum())}, position error: {np.sqrt((rel_pos**2).sum())}")
+#     return np.sqrt((rel_pos**2).sum()) + np.sqrt((rel_orn**2).sum())*10
 def pose_loss(a, b):
-    a_T_b = inverse_transform(a).dot(b)
-    rel_pos, rel_orn = matrix_to_pos_orn(a_T_b)
-    return np.sqrt((rel_pos**2).sum()) * 50 + np.sqrt((rel_orn**2).sum())
+    """
+    Compute pose loss between two 4x4 transformation matrices.
+    Loss = position error (L2) + 10 * orientation angle error (radians)
 
+    :param a: 4x4 homogeneous transform
+    :param b: 4x4 homogeneous transform
+    :return: scalar loss value
+    """
+    a_T_b = np.linalg.inv(a) @ b
+    rel_pos, rel_quat = matrix_to_pos_orn(a_T_b)
+
+    # Compute angle of rotation from quaternion
+    rel_rot = R.from_quat(rel_quat)
+    angle_error = rel_rot.magnitude()  # radians
+    pos_error = np.linalg.norm(rel_pos)
+
+    print(f"orientation error (rad): {angle_error}, position error: {pos_error}")
+    return pos_error + angle_error * 10
 def fun(x):
     # x contains:
     # 0-2: camera position in robot base
@@ -93,74 +114,29 @@ for i in [3,4,5,6,10,11,12,13]:
     bnds[i, 0] = -1.0
     bnds[i, 1] = 1.0
 
+
 # Initial guess
 init = np.zeros(14)
 # Initialize camera pose (r_T_c) - assuming camera is roughly above the robot looking down with z away from camera lens
 init[0] = 0  # x position
 init[1] = 0  # y position
 init[2] = 0  # z position
-init[3:7] = [0, 0, 1, 0]  # identity quaternion
+init[3:7] = [0, 0, 0, 1]  # identity quaternion
 
-# Initialize marker_board pose (h_T_m) - assuming marker_board is roughly in front of TCP
+# # Initialize marker_board pose (h_T_m) - assuming marker_board is roughly in front of TCP
 init[7] = 0   # x position
 init[8] = 0   # y position
-init[9] = 0   # z position
-init[10:14] = [0, 0, 0, 1]  # identity quaternion
+init[9] = 0  # z position
+init[10:14] = [0, np.sqrt(0.5), 0, np.sqrt(0.5)]  # quaternion representing 90-degree rotation around y-axis
 
-print(f"Initial loss: {fun(init)}")
+# print(f"Initial loss: {fun(init)}")
 
-# Add constraint for quaternion normalization
+# # Add constraint for quaternion normalization
 constraints = [
     {'type': 'eq', 'fun': lambda x: np.linalg.norm(x[3:7]) - 1},  # camera orientation
     {'type': 'eq', 'fun': lambda x: np.linalg.norm(x[10:14]) - 1}  # marker_board orientation
 ]
 
-res = minimize(
-    fun, init, method='SLSQP', 
-    bounds=bnds, 
-    constraints=constraints,
-    tol=1e-8, 
-    options={'maxiter': 100000}
-)
-
-# Extract results
-r_T_c = pos_orn_to_matrix(res.x[:3], res.x[3:7])
-h_T_m = pos_orn_to_matrix(res.x[7:10], res.x[10:14])
-
-print("Optimization results:")
-print(f"camera in robot base transform:\n{r_T_c}")
-print(f"marker_board in TCP transform:\n{h_T_m}")
-
-# Save the transforms
-np.save(
-    f"{repository_directory}/calibration/data/{camera_name}/robotbase_camera_transform_{camera_name}_fr4",
-    r_T_c,
-    allow_pickle=True,
-)
-np.save(
-    f"{repository_directory}/calibration/data/{camera_name}/tcp_marker_board_transform_{camera_name}_fr4",
-    h_T_m,
-    allow_pickle=True,
-)
-
-# run it again initializing the camera pose with the result of the previous optimization
-init = np.zeros(14)
-# Initialize camera pose (r_T_c) - assuming camera is roughly above the robot looking down with z away from camera lens
-init[0] = r_T_c[0, 3]  # x position
-init[1] = r_T_c[1, 3]  # y position
-init[2] = r_T_c[2, 3]  # z position
-init[3:7] = res.x[3:7] # orientation quaternion
-# Initialize marker_board pose (h_T_m) - assuming marker_board is roughly in front of TCP
-init[7] = h_T_m[0, 3]  # x position
-init[8] = h_T_m[1, 3]  # y position
-init[9] = h_T_m[2, 3]  # z position
-init[10:14] = res.x[10:14] # orientation quaternion
-print(f"Initial loss: {fun(init)}")
-# Add constraint for quaternion normalization
-constraints = [
-    {'type': 'eq', 'fun': lambda x: np.linalg.norm(x[3:7]) - 1},  # camera orientation
-    {'type': 'eq', 'fun': lambda x: np.linalg.norm(x[10:14]) - 1}  # marker_board orientation
-]
 res = minimize(
     fun, init, method='SLSQP', 
     bounds=bnds, 
@@ -168,12 +144,15 @@ res = minimize(
     tol=1e-8, 
     options={'maxiter': 10000}
 )
+print(res)
 # Extract results
 r_T_c = pos_orn_to_matrix(res.x[:3], res.x[3:7])
 h_T_m = pos_orn_to_matrix(res.x[7:10], res.x[10:14])
+
 print("Optimization results:")
 print(f"camera in robot base transform:\n{r_T_c}")
 print(f"marker_board in TCP transform:\n{h_T_m}")
+
 # Save the transforms
 np.save(
     f"{repository_directory}/calibration/data/{camera_name}/robotbase_camera_transform_{camera_name}_fr4",

@@ -748,9 +748,9 @@ class KalibrCalibrationSystem:
         
         # Save data if enough time has passed
         velocities = robot.call("get_joint_velocity")["joint_velocity"]
-        stopped = np.all(np.abs(velocities) < 0.004)
+        stopped = np.all(np.abs(velocities) < 0.002)
         # if timestamp - self.previous_timestamp >= 1:
-        if stopped:
+        if stopped and timestamp - self.previous_timestamp >= 1:
             pose = self.robot_interface.get_pose_matrix()
             if pose is not None:
                 print(f"Robot pose: {pose}")
