@@ -2,8 +2,10 @@ import os
 import numpy as np
 import cv2
 
-collection_dir = '/home/epon04yc/ontouch/data/recordings/pick_and_place'
-file_name = 'recording_1749632905.npz'
+# collection_dir = '/home/epon04yc/ontouch/data/recordings/pick_and_place'
+collection_dir = '/home/epon04yc/ontouch/recordings/pick_and_place'
+# file_name = 'recording_1749632905.npz'
+file_name = 'recording_1751268614.npz'
 collection_path = f"{collection_dir}/{file_name}"
 collection_set = np.load(collection_path, allow_pickle=True)
 
@@ -36,7 +38,8 @@ os.makedirs(output_base, exist_ok=True)
 
 # display_images_with_grip_check(rs1_images, rs2_images, orbbec_images, grips)
 # cv2.destroyAllWindows()
-
+for key in collection_set:
+    print(f"Key: {key}, Type: {type(collection_set[key])}, Shape: {getattr(collection_set[key], 'shape', 'N/A')}")
 # save dataset to disk
 for key in collection_set:
     print(f"\nProcessing key: {key}")

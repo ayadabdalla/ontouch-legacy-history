@@ -15,11 +15,9 @@
 # ******************************************************************************
 import argparse
 import sys
-
 import cv2
 import numpy as np
 from pyorbbecsdk import Pipeline, Config, AlignFilter, OBSensorType, OBStreamType
-from playground.rpc_client import RPCClient
 from utils.orbbec_utils import frame_to_bgr_image
 ESC_KEY = 27
 
