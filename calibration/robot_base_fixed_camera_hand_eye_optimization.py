@@ -19,7 +19,7 @@ Ts_tcp_in_robot = []
 # get all files that start with "image_transform_"
 camera_files = [
     f for f in os.listdir(f"{repository_directory}/calibration/data/{camera_name}")
-    if f.startswith("transform_") and f.endswith(".npy")
+    if f.startswith("image_transform_") and f.endswith(".npy")
 ]
 # get all files that start with "pose_"
 robot_files = [
@@ -49,12 +49,16 @@ for camera_file in camera_files:
 print(f"Loaded {len(Ts_marker_board_in_camera)} transforms from camera to marker board")
 print(f"Loaded {len(Ts_tcp_in_robot)} transforms from robot to marker board")
 # invert all markers to camera transforms
-c_T_ms = Ts_marker_board_in_camera
-r_T_hs = Ts_tcp_in_robot
+c_T_ms = Ts_marker_board_in_camera[:70]
+r_T_hs = Ts_tcp_in_robot[:70]
 def pose_loss(a, b):
     a_T_b = inverse_transform(a).dot(b)
     rel_pos, rel_orn = matrix_to_pos_orn(a_T_b)
-    return np.sqrt((rel_pos**2).sum()) * 50 + np.sqrt((rel_orn**2).sum())
+    return np.sqrt((rel_pos**2).sum()) + np.sqrt((rel_orn[3] -1)**2 + rel_orn[1]**2 + rel_orn[2]**2 + rel_orn[0]**2) * 20
+    # if flag:
+    #     return np.sqrt((rel_orn[3] -1)**2 + rel_orn[1]**2 + rel_orn[2]**2 + rel_orn[0]**2)
+    # else:
+    #     return np.sqrt((rel_pos**2).sum())
 
 def fun(x):
     # x contains:
@@ -86,8 +90,8 @@ def fun(x):
 
 # # Set bounds - position can vary, orientation (quaternion) should be normalized
 bnds = np.ones((14, 2))
-bnds[:, 0] = -np.inf  # No lower bound on positions
-bnds[:, 1] = np.inf   # No upper bound on positions
+bnds[:, 0] = -2  # No lower bound on positions
+bnds[:, 1] = 2   # No upper bound on positions
 # For quaternion components (indices 3-6 and 10-13)
 for i in [3,4,5,6,10,11,12,13]:
     bnds[i, 0] = -1.0
@@ -96,9 +100,9 @@ for i in [3,4,5,6,10,11,12,13]:
 # Initial guess
 init = np.zeros(14)
 # Initialize camera pose (r_T_c) - assuming camera is roughly above the robot looking down with z away from camera lens
-init[0] = 1.3  # x position
-init[1] = 0.4  # y position
-init[2] = 0.6  # z position
+init[0] = 0  # x position
+init[1] = 0  # y position
+init[2] = 0  # z position
 init[3:7] = [0, 0, 0, 1]  # identity quaternion
 
 # Initialize marker_board pose (h_T_m) - assuming marker_board is roughly in front of TCP
@@ -162,7 +166,7 @@ constraints = [
     {'type': 'eq', 'fun': lambda x: np.linalg.norm(x[10:14]) - 1}  # marker_board orientation
 ]
 res = minimize(
-    fun, init, method='SLSQP', 
+    fun, init ,method='SLSQP', 
     bounds=bnds, 
     constraints=constraints,
     tol=1e-8, 

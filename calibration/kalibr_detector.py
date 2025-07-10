@@ -99,8 +99,8 @@ class KalibrDetector:
         if self.target_type == "aprilgrid" and self.apriltag_detector is not None:
             # Detect AprilTags
             detections = self.apriltag_detector.detect(gray)
-
-            if len(detections) > 3:
+            # print(f"Detected {len(detections)} AprilTags")
+            if len(detections) >= 4:
                 detected = True
                 ids = []
 
@@ -471,7 +471,7 @@ class KalibrCalibrationSystem:
         self.detector.export_to_kalibr_yaml(self.args.output_yaml)
         
         # Initialize camera stream
-        self.camera.initialize_stream("244222071045")
+        self.camera.initialize_stream("244222071045",cfg=self.args)
         
         # Connect to robot
         self.robot_interface.connect()
@@ -493,11 +493,14 @@ class KalibrCalibrationSystem:
         image = self.camera.get_image_from_stream(frame_index)
         # cv2.imshow("Image", image)
         # cv2.waitKey(1)
-        # increase contrast for apriltag detection
+        # enhance image for marker detection
+        # increase contrast
         image = cv2.convertScaleAbs(image, alpha=1.5, beta=0)
         if image is None:
             print("Error: Failed to retrieve image from camera stream")
-            return
+            return 
+        # image = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        # image = cv2.equalizeHist(image)
         
         # Detect targets
         detected, corners, ids = self.detector.detect(image)
@@ -510,7 +513,7 @@ class KalibrCalibrationSystem:
     
     def _handle_detection(self, image, corners, ids, frame_index,robot):
         """Handle successful target detection"""
-        # print(f"Target detected with {len(corners)} corners")
+        print(f"Target detected with {len(corners)} corners")
         
         # Draw detections
         result = self.detector.draw_detections(image, corners, ids)
@@ -544,7 +547,7 @@ class KalibrCalibrationSystem:
         
         # Save data if enough time has passed
         velocities = robot.call("get_joint_velocity")["joint_velocity"]
-        stopped = np.all(np.abs(velocities) < 0.002)
+        stopped = np.all(np.abs(velocities) < 0.02)
         # if timestamp - self.previous_timestamp >= 1:
         if stopped and timestamp - self.previous_timestamp >= 1:
             pose = self.robot_interface.get_pose_matrix()

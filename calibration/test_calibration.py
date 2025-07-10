@@ -1,6 +1,7 @@
 import os
 import cv2
 import numpy as np
+from omegaconf import OmegaConf
 
 from calibration.kalibr_detector import RealSenseCamera
 
@@ -31,7 +32,10 @@ repository_directory = os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 
 T =np.load(f"{repository_directory}/calibration/data/realsense_opposite/robotbase_camera_transform_realsense_opposite_fr4.npy", allow_pickle=True)
 rs_camera = RealSenseCamera()
-rs_camera.initialize_stream("244222071045")
+# build config from yaml file
+config_path = f"{repository_directory}/calibration/conf/kalibr.yaml"
+cfg = OmegaConf.load(config_path)
+rs_camera.initialize_stream("244222071045",cfg=cfg)
 rgb, depth, scale = rs_camera.get_aligned_rgbd()
 intrinsics = rs_camera.get_intrinsics()
 print(intrinsics)
@@ -69,26 +73,12 @@ pcd = o3d.geometry.PointCloud.create_from_rgbd_image(
 # transform the point cloud to the robot base frame
 pcd.transform(T)
 
-# add a point with translation [0.59,0.18,0.24] and rotation matrix
-
-# rotation_matrix = np.array([
-#     [-0.00617474, -0.999715, 0.023071],
-#     [0.0317128, -0.0232556, -0.999226],
-#     [0.999478, -0.00543832, 0.0318473]
-# ])
-rotation_matrix = np.eye(3)  # Use identity matrix for no rotation
-translation = np.array([0, 0, 0])
-# create a point cloud with the translation
-pcd_translation = o3d.geometry.PointCloud()
-pcd_translation.points = o3d.utility.Vector3dVector([translation])
-pcd_translation.colors = o3d.utility.Vector3dVector([[1, 0, 0]])
-
-pcd_translation= pcd_translation.transform(T)
 # create a coordinate frame
-coordinate_frame = o3d.geometry.TriangleMesh.create_coordinate_frame(size=0.1, origin=translation)
+print("center",pcd.get_center())
+coordinate_frame = o3d.geometry.TriangleMesh.create_coordinate_frame(size=0.2, origin=pcd.get_center())
 
 # visualize both
 # o3d.visualization.draw_geometries([pcd_translation,pcd])
 # add the coordinate frame to the point cloud
-o3d.visualization.draw_geometries([pcd_translation, coordinate_frame,pcd])
+o3d.visualization.draw_geometries([coordinate_frame,pcd])
 # visualize the origin of the point cloud
