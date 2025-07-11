@@ -5,16 +5,6 @@ from omegaconf import OmegaConf
 
 from calibration.kalibr_detector import RealSenseCamera
 
-# fx= 1124.38
-# fy= 1123.93
-# cx= 951.31
-# cy= 543.694
-
-cx= 324.75
-cy= 244.7
-fx= 606.77
-fy= 607
-
 repository_directory = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # camera_name = "orbbec"
 # # load the previously saved transform
@@ -38,7 +28,11 @@ cfg = OmegaConf.load(config_path)
 rs_camera.initialize_stream("244222071045",cfg=cfg)
 rgb, depth, scale = rs_camera.get_aligned_rgbd()
 intrinsics = rs_camera.get_intrinsics()
-print(intrinsics)
+print("Intrinsics:", intrinsics)
+cx = intrinsics["ppx"]
+cy = intrinsics["ppy"]
+fx = intrinsics["fx"]
+fy = intrinsics["fy"]
 # print(fx, fy, cx, cy)
 # cv2.imshow("rgb", rgb)
 # cv2.imshow("depth", depth)
@@ -61,8 +55,8 @@ rgbd_image = o3d.geometry.RGBDImage.create_from_color_and_depth(
 pcd = o3d.geometry.PointCloud.create_from_rgbd_image(
     rgbd_image,
     o3d.camera.PinholeCameraIntrinsic(
-        width=640,
-        height=480,
+        width=1280,
+        height=720,
         fx=fx,
         fy=fy,
         cx=cx,
@@ -71,11 +65,11 @@ pcd = o3d.geometry.PointCloud.create_from_rgbd_image(
 )
 # display the point cloud
 # transform the point cloud to the robot base frame
-pcd.transform(T)
+pcd = pcd.transform(T)
 
 # create a coordinate frame
 print("center",pcd.get_center())
-coordinate_frame = o3d.geometry.TriangleMesh.create_coordinate_frame(size=0.2, origin=pcd.get_center())
+coordinate_frame = o3d.geometry.TriangleMesh.create_coordinate_frame(size=0.2, origin=[0, 0, 0])
 
 # visualize both
 # o3d.visualization.draw_geometries([pcd_translation,pcd])

@@ -493,15 +493,9 @@ class KalibrCalibrationSystem:
         image = self.camera.get_image_from_stream(frame_index)
         # cv2.imshow("Image", image)
         # cv2.waitKey(1)
-        # enhance image for marker detection
-        # increase contrast
-        image = cv2.convertScaleAbs(image, alpha=1.5, beta=0)
         if image is None:
             print("Error: Failed to retrieve image from camera stream")
             return 
-        # image = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-        # image = cv2.equalizeHist(image)
-        
         # Detect targets
         detected, corners, ids = self.detector.detect(image)
         

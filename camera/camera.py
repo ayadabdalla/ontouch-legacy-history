@@ -81,7 +81,7 @@ class OrbbecCamera(CameraInterface):
 class RealSenseCamera(CameraInterface):
     """RealSense camera implementation"""
     
-    def initialize_stream(self, serial_number=None, cfg=None):
+    def initialize_stream(self, serial_number=None, cfg=None,expose=False):
         """Initialize the RealSense camera stream and return the pipeline object.
         
         Args:
@@ -116,6 +116,15 @@ class RealSenseCamera(CameraInterface):
 
         config.enable_stream(rs.stream.color, cfg.width, cfg.height, rs.format.bgr8, cfg.fps)
         config.enable_stream(rs.stream.depth, cfg.width, cfg.height, rs.format.z16, cfg.fps)
+
+        # increase exposure and gain for better image quality
+        if expose:
+            color_sensor = selected_device.first_color_sensor()
+            if color_sensor:
+                color_sensor.set_option(rs.option.exposure, 400)
+                color_sensor.set_option(rs.option.gain, 16)
+            else:            
+                print("No color sensor found on the device. Using default settings.")
 
         profile = self.pipeline.start(config)
         
