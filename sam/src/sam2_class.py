@@ -2,8 +2,7 @@ import cv2
 import numpy as np
 from typing import List, Tuple, Optional
 
-from sam2.build_sam import build_sam2, build_sam2_video_predictor
-from sam2.sam2_image_predictor import SAM2ImagePredictor
+from sam2.build_sam import build_sam2_camera_predictor
 import torch
 
 class SAM2Segmentator:
@@ -16,9 +15,7 @@ class SAM2Segmentator:
         self.checkpoint_path = checkpoint_path
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
 
-        self.predictor = None
         self.video_predictor = None
-        self.video_state = None
 
         self.current_image = None
         self.current_frame_idx = 0
@@ -27,12 +24,7 @@ class SAM2Segmentator:
 
     def _initialize_sam2(self):
         try:
-            sam2_model = build_sam2(self.model_cfg, self.checkpoint_path, device=self.device)
-            self.predictor = SAM2ImagePredictor(sam2_model)
-
-            self.video_predictor = build_sam2_video_predictor(self.model_cfg, self.checkpoint_path, device=self.device)
-            # self.video_state = self.video_predictor.init_state_streaming()
-
+            self.video_predictor = build_sam2_camera_predictor(self.model_cfg, self.checkpoint_path, device=self.device)
             print(f"SAM2 initialized for streaming on {self.device}")
         except Exception as e:
             print(f"Failed to initialize SAM2: {e}")
@@ -42,9 +34,8 @@ class SAM2Segmentator:
         Initialize object tracking from user-defined prompt.
         """
         self.current_image = frame.copy()
-        self.video_predictor.init_state()
-        self.video_predictor.add_new_points_or_box(
-            self.video_state,
+        self.video_predictor.load_first_frame(frame)
+        self.video_predictor.add_new_prompt(
             frame_idx=self.current_frame_idx,
             obj_id=obj_id,
             points=points,
@@ -56,16 +47,16 @@ class SAM2Segmentator:
         """
         Update and return overlaid segmentation for the next frame.
         """
-        if self.video_predictor is None or self.video_state is None:
+        if self.video_predictor is None:
             print("Streaming predictor not initialized.")
             return None
 
         self.current_image = frame.copy()
-        self.video_predictor.propagate_next_frame(self.video_state, self.current_frame_idx, frame)
+        
         self.current_frame_idx += 1
 
-        masks = self.video_state.get_masks(obj_id=obj_id)
-        if not masks or masks[0] is None:
+        _,masks = self.video_predictor.track(frame)
+        if masks[0] is None:
             return frame.copy()
 
         return self._overlay_mask_with_centroid(masks[0], frame)
@@ -76,7 +67,17 @@ class SAM2Segmentator:
         """
         if mask is None:
             return frame.copy()
+        # convert to numpy array if not already
+        # breakpoint()
+        mask = (torch.sigmoid(mask) > 0.5).to(torch.uint8)
 
+        if not isinstance(mask, np.ndarray):
+            mask = mask.cpu().numpy()
+        mask = mask.squeeze()
+        # convert from mask logits to binary mask
+        mask = (mask > 0.5).astype(np.uint8)
+
+        print(f"Mask shape: {mask.shape}")
         mask_uint8 = (mask * 255).astype(np.uint8)
         overlay = frame.copy()
 

@@ -60,7 +60,7 @@ class RobotInteractiveController:
         "orbbec": "/home/epon04yc/ontouch/calibration/data/orbbec/robotbase_camera_transform_orbbec_fr4.npy",
         "rs_D405": "/home/epon04yc/ontouch/calibration/data/realsense/robotbase_camera_transform_realsense_fr4.npy",
     }
-
+    
     # RealSense camera serial numbers
     REALSENSE_SERIALS = {"rs_D435": "244222071045", "rs_D405": "218622278131"}
 
@@ -99,7 +99,7 @@ class RobotInteractiveController:
         self.enable_sam2 = enable_sam2
         self.sam2_model_cfg = sam2_model_cfg
         self.sam2_checkpoint = sam2_checkpoint
-
+        self.realsene_D435_cfg = OmegaConf.load("/home/epon04yc/ontouch/calibration/conf/kalibr.yaml")
         # Initialize components
         self.robot: Optional[RPCClient] = None
         self.pipeline: Optional[Pipeline] = None
@@ -229,7 +229,7 @@ class RobotInteractiveController:
                 for name, serial in self.REALSENSE_SERIALS.items():
                     try:
                         rs_camera = RealSenseCamera()
-                        rs_camera.initialize_stream(serial)
+                        rs_camera.initialize_stream(serial,self.realsene_D435_cfg)
                         self.realsense_cameras[name] = rs_camera
                         print(
                             f"RealSense camera {name} ({serial}) initialized successfully"
@@ -277,10 +277,18 @@ class RobotInteractiveController:
             }
             # SAM2 segmentation
             from sam.src.sam2_class import SAM2Segmentator
-            self.sam2_segmentator = None
+            # from sam2.build_sam import build_sam2_camera_predictor
+            # self.sam2 = build_sam2_camera_predictor(
+            # "configs/sam2.1/sam2.1_hiera_s.yaml",
+            # "/home/nisarganc/segment_anything/checkpoints/sam2.1_hiera_small.pt"
+            # ) #TODO: Fix absolute path
+            # self.sam2_segmentator = None
             if self.enable_sam2:
-                self.sam2_segmentator = SAM2Segmentator(self.sam2_model_cfg, self.sam2_checkpoint)
-            from sparsh.scripts.digit_force_estimation import demo
+                self.sam2_segmentator = SAM2Segmentator(
+                    model_cfg=self.sam2_model_cfg,
+                    checkpoint_path=self.sam2_checkpoint,
+                )
+            # from sparsh.scripts.digit_force_estimation import demo
 
             # self.force_controller = demo(
             #     cfg,
@@ -291,7 +299,8 @@ class RobotInteractiveController:
             # )
             
             # Print SAM2 status
-            if self.enable_sam2 and self.sam2_segmentator and self.sam2_segmentator.predictor:
+            # if self.enable_sam2 and self.sam2_segmentator and self.sam2_segmentator.predictor:
+            if self.enable_sam2 and self.sam2_segmentator:
                 print("SAM2 segmentation initialized successfully")
             elif self.enable_sam2:
                 print("Warning: SAM2 segmentation requested but not available")
@@ -780,7 +789,6 @@ class RobotInteractiveController:
             )
 
             # Calculate 3D position
-            breakpoint()
             translation = [
                 (pixel_x - self.CAMERA_INTRINSICS[self.active_camera]["cx"])
                 * pixel_z
@@ -803,6 +811,10 @@ class RobotInteractiveController:
             current_pose = np.array(self.robot.call("get_pose_matrix")["pose_matrix"])
             rotation = current_pose[:3, :3]
             current_rotation = R.from_matrix(rotation).as_euler("xyz", degrees=False)
+
+            # if z-component smaller than 0.05 set it to 0.05
+            if translation[2] < 0.05:
+                translation[2] = 0.05
 
             print(f"Moving to: {translation.tolist()}")
             result = self.robot.call(
@@ -910,10 +922,10 @@ class RobotInteractiveController:
 
             # Handle gripper controls
             elif key == ord("t"):  # Open gripper
-                self._adjust_gripper(0.2)
+                self._adjust_gripper(0.1)
                 return True
             elif key == ord("r"):  # Close gripper
-                self._adjust_gripper(-0.2)
+                self._adjust_gripper(-0.1)
                 return True
             elif key == ord("b"):  # Gripper open command
                 print(self.robot.call("gripper_open"))
@@ -962,6 +974,7 @@ class RobotInteractiveController:
         """Adjust gripper width by delta amount."""
         try:
             current_width = self.robot.call("get_gripper_width")["gripper_width"]
+            print(f"Current gripper width: {current_width:.2f}")
             new_width = float(np.clip(current_width + delta, 0, 1))
             result = self.robot.call("set_gripper_width", new_width)
             print(f"Gripper width: {current_width:.2f} -> {new_width:.2f}")
@@ -973,7 +986,7 @@ class RobotInteractiveController:
         """Check if robot is stationary."""
         try:
             velocities = self.robot.call("get_joint_velocity")["joint_velocity"]
-            return np.all(np.abs(velocities) < 0.002)
+            return np.all(np.abs(velocities) < 0.006)
         except Exception as e:
             print(f"Error checking robot velocity: {e}")
             return False
@@ -1088,14 +1101,13 @@ def main():
     # Create controller with all cameras enabled
     controller = RobotInteractiveController(
         robot_url="http://172.29.4.15:8079/RPC2",
-        # digit_serials=("D20866", "D20955"),
-        digit_serials=None,
+        digit_serials=("D20955"),
         enable_recording=False,  # Set to True to enable recording
         window_size={"orbbec":(1920, 1080),"rs_D435":(640, 480),"rs_D405":(640, 480)},  # Set window size for each camera
         enable_realsense=True,  # Enable RealSense cameras
         enable_orbbec=True,  # Enable Orbbec camera
-        enable_sam2=False,  # Enable SAM2 segmentation
-        sam2_checkpoint="/mnt/dataset_drive/ayad/phantom-touch/models/sam2/checkpoints/sam2.1_hiera_large.pt"  # Path to SAM2 checkpoint
+        enable_sam2=True,  # Enable SAM2 segmentation
+        sam2_checkpoint="/mnt/dataset_drive/ayad/phantom-touch/models/sam2/checkpoints/sam2.1_hiera_small.pt"  # Path to SAM2 checkpoint
     )
     cfg = OmegaConf.load("sparsh/config/force_estimation.yaml")
     # Run the controller
