@@ -11,7 +11,7 @@ from scipy.spatial.transform import Rotation as R
 from digit_interface import Digit
 from calibration.kalibr_detector import RealSenseCamera
 import time
-from typing import Optional, Dict, Tuple
+from typing import List, Optional, Dict, Tuple
 
 
 class RobotInteractiveController:
@@ -106,6 +106,7 @@ class RobotInteractiveController:
         self.align_filter: Optional[AlignFilter] = None
         self.digit_sensors: Dict[str, Digit] = {}
         self.force_controller = None
+        self.mask_centroid: Optional[Tuple[int, int]] = None  # Centroid of the segmentation mask
 
         # RealSense cameras
         self.realsense_cameras: Dict[str, RealSenseCamera] = {}
@@ -123,6 +124,7 @@ class RobotInteractiveController:
         # Segmentation state
         self.segmentation_mode: bool = False
         self.show_segmentation: bool = False
+        self.prompt_points: List[Tuple[int, int]] = []  # Points for SAM2 segmentation
 
         # Camera images storage
         self.camera_images: Dict[str, np.ndarray] = {}
@@ -251,15 +253,15 @@ class RobotInteractiveController:
                         )
 
             # Initialize digit sensors
-            # print("Initializing digit sensors...")
-            # for i, serial in enumerate(self.digit_serials):
-            #     try:
-            #         digit = Digit(serial)
-            #         digit.connect()
-            #         self.digit_sensors[f"digit_{i+1}"] = digit
-            #         print(f"Digit sensor {i+1} ({serial}) connected successfully")
-            #     except Exception as e:
-            #         print(f"Warning: Failed to initialize digit sensor {serial}: {e}")
+            print("Initializing digit sensors...")
+            for i, serial in enumerate(self.digit_serials):
+                try:
+                    digit = Digit(serial)
+                    digit.connect()
+                    self.digit_sensors[f"digit_{i+1}"] = digit
+                    print(f"Digit sensor {i+1} ({serial}) connected successfully")
+                except Exception as e:
+                    print(f"Warning: Failed to initialize digit sensor {serial}: {e}")
 
             # Initialize OpenCV windows
             print("Initializing display windows...")
@@ -277,26 +279,20 @@ class RobotInteractiveController:
             }
             # SAM2 segmentation
             from sam.src.sam2_class import SAM2Segmentator
-            # from sam2.build_sam import build_sam2_camera_predictor
-            # self.sam2 = build_sam2_camera_predictor(
-            # "configs/sam2.1/sam2.1_hiera_s.yaml",
-            # "/home/nisarganc/segment_anything/checkpoints/sam2.1_hiera_small.pt"
-            # ) #TODO: Fix absolute path
-            # self.sam2_segmentator = None
             if self.enable_sam2:
                 self.sam2_segmentator = SAM2Segmentator(
                     model_cfg=self.sam2_model_cfg,
                     checkpoint_path=self.sam2_checkpoint,
                 )
-            # from sparsh.scripts.digit_force_estimation import demo
+            from sparsh.scripts.digit_force_estimation import demo
 
-            # self.force_controller = demo(
-            #     cfg,
-            #     self.robot,
-            #     [self.digit_sensors["digit_1"], self.digit_sensors["digit_2"]],
-            #     force_controller_parameters,
-            #     run_model=False,
-            # )
+            self.force_controller = demo(
+                cfg,
+                self.robot,
+                [self.digit_sensors["digit_1"], self.digit_sensors["digit_2"]],
+                force_controller_parameters,
+                run_model=False,
+            )
             
             # Print SAM2 status
             # if self.enable_sam2 and self.sam2_segmentator and self.sam2_segmentator.predictor:
@@ -431,7 +427,8 @@ class RobotInteractiveController:
 
         # Only display overlay if streaming is active
         if hasattr(self, "sam2_streaming_started") and self.sam2_streaming_started:
-            overlay = self.sam2_segmentator.update_stream_frame(self.current_color_image, obj_id=1)
+            overlay,mask_centroid = self.sam2_segmentator.update_stream_frame(self.current_color_image, obj_id=1)
+            self.mask_centroid = mask_centroid
         else:
             overlay = self.current_color_image.copy()
 
@@ -607,7 +604,7 @@ class RobotInteractiveController:
             self.recordings["gripper_state"].append(self.gripper_state)
             self.recordings["active_camera"].append(self.active_camera)
 
-            # Record segmentation data
+            # Record segmentation data #TODO:: legacy, replace or remove
             if self.enable_sam2 and self.sam2_segmentator:
                 best_mask = self.sam2_segmentator.get_best_mask()
                 self.recordings["segmentation_masks"].append(best_mask)
@@ -711,39 +708,38 @@ class RobotInteractiveController:
         if self.segmentation_mode and self.enable_sam2 and self.sam2_segmentator:
             if event == cv2.EVENT_LBUTTONDOWN:
                 print(f"Added foreground point at ({x}, {y})")
-
+                self.prompt_points.append((x, y))
                 # If not already started, begin streaming segmentation
                 if not hasattr(self, "sam2_streaming_started") or not self.sam2_streaming_started:
                     self.sam2_segmentator.start_streaming_prompt(
                         frame=self.current_color_image,  # This must be set in your main loop
-                        points=[(x, y)],
+                        points=self.prompt_points,
                         labels=[1],
                         obj_id=1
                     )
                     self.sam2_streaming_started = True
                     print("Started SAM2 streaming segmentation.")
-                else:
-                    # Inject new point prompt mid-stream (optional feature)
-                    self.sam2_segmentator.video_predictor.add_new_points_or_box(
-                        self.sam2_segmentator.video_state,
-                        frame_idx=self.sam2_segmentator.current_frame_idx - 1,
-                        obj_id=1,
-                        points=[(x, y)],
-                        labels=[1]
-                    )
-                    print("Added new foreground prompt during streaming.")
+                return
+            #     else:
+            #         # Inject new point prompt mid-stream (optional feature)
+            #         self.sam2_segmentator.video_predictor.add_new_prompt(
+            #             frame_idx=self.sam2_segmentator.current_frame_idx - 1,
+            #             obj_id=1,
+            #             points=self.prompt_points,
+            #             labels=[1]
+            #         )
+            #         print("Added new foreground prompt during streaming.")
 
-            elif event == cv2.EVENT_RBUTTONDOWN:
-                print(f"Added background point at ({x}, {y})")
-                if hasattr(self, "sam2_streaming_started") and self.sam2_streaming_started:
-                    self.sam2_segmentator.video_predictor.add_new_points_or_box(
-                        self.sam2_segmentator.video_state,
-                        frame_idx=self.sam2_segmentator.current_frame_idx - 1,
-                        obj_id=1,
-                        points=[(x, y)],
-                        labels=[0]
-                    )
-                    print("Added background prompt during streaming.")
+            # elif event == cv2.EVENT_RBUTTONDOWN:
+            #     print(f"Added background point at ({x}, {y})")
+            #     if hasattr(self, "sam2_streaming_started") and self.sam2_streaming_started:
+            #         self.sam2_segmentator.video_predictor.add_new_prompt(
+            #             frame_idx=self.sam2_segmentator.current_frame_idx - 1,
+            #             obj_id=1,
+            #             points=[(x, y)],
+            #             labels=[0]
+            #         )
+            #         print("Added background prompt during streaming.")
 
             
         # Original mouse functionality for point-and-click movement
@@ -754,8 +750,6 @@ class RobotInteractiveController:
         if self.depth_data is None:
             print("Mouse control not available, no depth data")
             return
-        # if self.active_camera == "rs_D435": #TODO: remove scale hardcode
-        #     self.depth_data = self.depth_data
 
         try:
             # Get window size to convert coordinates
@@ -799,7 +793,7 @@ class RobotInteractiveController:
                 / self.CAMERA_INTRINSICS[self.active_camera]["fy"]
                 / 1000.0,
                 pixel_z / 1000.0,
-            ]
+            ]#TODO: remove scale hardcode
 
             # Apply camera extrinsics
             translation = (
@@ -871,7 +865,7 @@ class RobotInteractiveController:
                     return True
                 elif key == ord("c"):  # Clear segmentation points
                     if self.sam2_segmentator:
-                        self.sam2_segmentator.clear_points()
+                        self.sam2_segmentator.clear_points() #TODO:: legacy, replace or remove
                         print("Cleared all segmentation points")
                     return True
                 elif key == ord("x"):  # Toggle segmentation overlay
@@ -943,7 +937,81 @@ class RobotInteractiveController:
                     tactile_images_np = np.array(tactile_images)
                     print(tactile_images_np.shape)
                     # append to recordings np array but not in one slot rather concatenate
-                    # self.recordings['digit1_frames'].append(tactile_images)
+                    # self.recordings['digit1_frames'].append(tactile_images) #TODO record from control loop
+
+
+
+
+
+            elif key == ord("m"):
+                # go to mask centroid
+                if self.mask_centroid is None:
+                    print("No mask centroid available")
+                    return True
+                print(f"Moving to mask centroid: {self.mask_centroid}")
+                # Get window size to convert coordinates
+                if self.current_color_image is None:
+                    return True
+
+                img_height, img_width = self.current_color_image.shape[:2]
+
+                # Convert window coordinates to image coordinates
+                pixel_x = int(self.mask_centroid[0] * img_width / self.window_size[self.active_camera][0])
+                pixel_y = int(self.mask_centroid[1] * img_height / self.window_size[self.active_camera][1])
+
+                if (
+                    pixel_y < 0
+                    or pixel_y >= self.depth_data.shape[0]
+                    or pixel_x < 0
+                    or pixel_x >= self.depth_data.shape[1]
+                ):
+                    print("Click outside image bounds")
+                    return True
+
+                pixel_z = self.depth_data[pixel_y, pixel_x]
+                if pixel_z <= self.MIN_DEPTH[self.active_camera] or pixel_z >= self.MAX_DEPTH[self.active_camera]:
+                    print("Invalid depth value")
+                    print(f"Depth at ({pixel_x}, {pixel_y}): {pixel_z} mm")
+                    return True
+
+                # Use the appropriate camera extrinsics
+                camera_extrinsics = self.camera_extrinsics.get(
+                    self.active_camera, np.eye(4)
+                )
+
+                # Calculate 3D position
+                translation = [
+                    (pixel_x - self.CAMERA_INTRINSICS[self.active_camera]["cx"])
+                    * pixel_z
+                    / self.CAMERA_INTRINSICS[self.active_camera]["fx"]
+                    / 1000.0,
+                    (pixel_y - self.CAMERA_INTRINSICS[self.active_camera]["cy"])
+                    * pixel_z
+                    / self.CAMERA_INTRINSICS[self.active_camera]["fy"]
+                    / 1000.0,
+                    pixel_z / 1000.0,
+                ]#TODO: remove scale hardcode
+
+                # Apply camera extrinsics
+                current_translation = (
+                    np.dot(camera_extrinsics[:3, :3], translation)
+                    + camera_extrinsics[:3, 3]
+                )
+
+                # Get current orientation
+                current_pose = np.array(self.robot.call("get_pose_matrix")["pose_matrix"])
+                rotation = current_pose[:3, :3]
+                current_rotation = R.from_matrix(rotation).as_euler("xyz", degrees=False)
+
+                # if z-component smaller than 0.05 set it to 0.05
+                if current_translation[2] < 0.05:
+                    current_translation[2] = 0.05
+
+
+
+
+
+
 
             # Handle mode switches
             elif key == ord("g"):  # Enable guiding mode
@@ -1036,7 +1104,7 @@ class RobotInteractiveController:
         self.recordings["metadata"]["realsense_serials"] = self.REALSENSE_SERIALS
 
         try:
-            experiment_dir = "recordings/pick_and_place"
+            experiment_dir = "data/recordings/pick_and_place"
             os.makedirs(experiment_dir, exist_ok=True)
             filename = os.path.join(experiment_dir, filename)
             np.savez_compressed(filename, **self.recordings)
@@ -1100,8 +1168,8 @@ def main():
     """Main entry point with example usage."""
     # Create controller with all cameras enabled
     controller = RobotInteractiveController(
-        robot_url="http://172.29.4.15:8079/RPC2",
-        digit_serials=("D20955"),
+        robot_url="http://172.29.4.15:8080/RPC2",
+        digit_serials=("D20866","D20955"),
         enable_recording=False,  # Set to True to enable recording
         window_size={"orbbec":(1920, 1080),"rs_D435":(640, 480),"rs_D405":(640, 480)},  # Set window size for each camera
         enable_realsense=True,  # Enable RealSense cameras

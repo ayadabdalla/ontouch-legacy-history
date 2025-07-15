@@ -77,7 +77,7 @@ class SAM2Segmentator:
         # convert from mask logits to binary mask
         mask = (mask > 0.5).astype(np.uint8)
 
-        print(f"Mask shape: {mask.shape}")
+        # print(f"Mask shape: {mask.shape}")
         mask_uint8 = (mask * 255).astype(np.uint8)
         overlay = frame.copy()
 
@@ -94,5 +94,6 @@ class SAM2Segmentator:
             cx = int(M["m10"] / M["m00"])
             cy = int(M["m01"] / M["m00"])
             cv2.drawMarker(overlay, (cx, cy), (255, 255, 255), markerType=cv2.MARKER_CROSS, markerSize=10, thickness=2)
-
-        return overlay
+        else:
+            cx, cy = 0, 0
+        return overlay, (cx, cy)
