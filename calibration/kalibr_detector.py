@@ -99,7 +99,7 @@ class KalibrDetector:
         if self.target_type == "aprilgrid" and self.apriltag_detector is not None:
             # Detect AprilTags
             detections = self.apriltag_detector.detect(gray)
-            # print(f"Detected {len(detections)} AprilTags")
+            logger.info(f"Detected {len(detections)} AprilTags")
             if len(detections) >= 4:
                 detected = True
                 ids = []
@@ -441,23 +441,29 @@ class KalibrCalibrationSystem:
                 target_params["tagSpacing"] = self.args.tag_spacing
 
         # Construct camera matrix from fx, fy, cx and cy
-        camera_matrix = np.array(
-            [[self.args.fx, 0, self.args.cx], 
-             [0, self.args.fy, self.args.cy], 
+        # Initialize camera stream
+        self.camera.initialize_stream("244222071045",cfg=self.args, expose=False)
+        intrinsic_matrix = self.camera.get_intrinsics()
+        self.camera_matrix = np.array(
+            [[intrinsic_matrix['fx'], 0, intrinsic_matrix['ppx']], 
+             [0, intrinsic_matrix['fy'], intrinsic_matrix['ppy']], 
              [0, 0, 1]], dtype=np.float32
         )
-        dist_coeffs = np.array([self.args.k1, self.args.k2, self.args.p1, self.args.p2], dtype=np.float32)
+        self.dist_coeffs = np.array(
+            [intrinsic_matrix['k1'], intrinsic_matrix['k2'], intrinsic_matrix['p1'],
+              intrinsic_matrix['p2'], intrinsic_matrix['k3']], dtype=np.float32
+        )
         
         # Create detector
         self.detector = KalibrDetector(
             self.args.target_type,
             target_params if target_params else None,
-            camera_matrix=camera_matrix,
-            dist_coeffs=dist_coeffs,
+            camera_matrix=self.camera_matrix,
+            dist_coeffs=self.dist_coeffs,
         )
         
         # Initialize robot interface
-        robot_url = "http://172.29.4.15:8079/RPC2"
+        robot_url = "http://172.29.4.15:8080/RPC2"
         self.robot_interface = RobotInterface(robot_url)
         
         # Initialize data manager
@@ -469,9 +475,6 @@ class KalibrCalibrationSystem:
         """Main calibration loop"""
         # Export configuration to YAML
         self.detector.export_to_kalibr_yaml(self.args.output_yaml)
-        
-        # Initialize camera stream
-        self.camera.initialize_stream("244222071045",cfg=self.args)
         
         # Connect to robot
         self.robot_interface.connect()
@@ -491,8 +494,11 @@ class KalibrCalibrationSystem:
         
         # Get image from camera
         image = self.camera.get_image_from_stream(frame_index)
-        # cv2.imshow("Image", image)
-        # cv2.waitKey(1)
+
+        # increase contrast
+        image = cv2.convertScaleAbs(image, alpha=3, beta=0)
+        cv2.imshow("Image", image)
+        cv2.waitKey(1)
         if image is None:
             print("Error: Failed to retrieve image from camera stream")
             return 

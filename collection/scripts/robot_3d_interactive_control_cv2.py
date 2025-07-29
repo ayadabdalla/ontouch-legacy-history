@@ -41,6 +41,7 @@ class RobotInteractiveController:
 
     CONTROL_INCREMENT = 0.02  # Amount to move joints per keypress
     ROTATION_INCREMENT = 0.1  # Amount to rotate joints per keypress
+    GRIPPER_INCREMENT = 0.1  # Amount to open/close gripper per keypress
 
     # Camera intrinsics
     CAMERA_INTRINSICS = {
@@ -75,6 +76,7 @@ class RobotInteractiveController:
         enable_sam2: bool = True,
         sam2_model_cfg: str = "sam2.1_hiera_l.yaml",
         sam2_checkpoint: str = None,
+        enable_force_controller: bool = False,
     ):
         """
         Initialize the robot controller.
@@ -97,6 +99,7 @@ class RobotInteractiveController:
         self.enable_realsense = enable_realsense
         self.enable_orbbec = enable_orbbec
         self.enable_sam2 = enable_sam2
+        self.enable_force_controller = enable_force_controller
         self.sam2_model_cfg = sam2_model_cfg
         self.sam2_checkpoint = sam2_checkpoint
         self.realsene_D435_cfg = OmegaConf.load("/home/epon04yc/ontouch/calibration/conf/kalibr.yaml")
@@ -187,7 +190,7 @@ class RobotInteractiveController:
         # Setup signal handler
         signal.signal(signal.SIGINT, self._signal_handler)
 
-    def initialize(self, cfg) -> bool:
+    def initialize(self, sparsh_cfg) -> bool:
         """
         Initialize all components of the system.
 
@@ -266,40 +269,40 @@ class RobotInteractiveController:
             # Initialize OpenCV windows
             print("Initializing display windows...")
             self._initialize_opencv_windows()
-            force_controller_parameters = {
-                "kp_slow": 0.0025,
-                "kp_fast": 8,
-                "kd": 0.001,
-                "target_normal_max": 1 * (0.062 + 0.0045),
-                "target_shear_mean": 1 * (0.03 + 0.0045),
-                "target_shear_max": 1 * (0.25 + 0.03),
-                "delta_error_threshold": 0.005,
-                "delta_shear_error_threshold": 0.03,
-                "error_threshold": 0.003,
-            }
-            # SAM2 segmentation
-            from sam.src.sam2_class import SAM2Segmentator
+
             if self.enable_sam2:
+                # SAM2 segmentation
+                from sam.src.sam2_class import SAM2Segmentator
                 self.sam2_segmentator = SAM2Segmentator(
                     model_cfg=self.sam2_model_cfg,
                     checkpoint_path=self.sam2_checkpoint,
                 )
-            from sparsh.scripts.digit_force_estimation import demo
-
-            self.force_controller = demo(
-                cfg,
-                self.robot,
-                [self.digit_sensors["digit_1"], self.digit_sensors["digit_2"]],
-                force_controller_parameters,
-                run_model=False,
-            )
-            
             # Print SAM2 status
             # if self.enable_sam2 and self.sam2_segmentator and self.sam2_segmentator.predictor:
             if self.enable_sam2 and self.sam2_segmentator:
                 print("SAM2 segmentation initialized successfully")
             elif self.enable_sam2:
                 print("Warning: SAM2 segmentation requested but not available")
+            from sparsh.scripts.digit_force_estimation import demo
+            if self.enable_force_controller:
+                force_controller_parameters = {
+                    "kp_slow": 0.0025,
+                    "kp_fast": 8,
+                    "kd": 0.001,
+                    "target_normal_max": 1 * (0.062 + 0.0045),
+                    "target_shear_mean": 1 * (0.03 + 0.0045),
+                    "target_shear_max": 1 * (0.25 + 0.03),
+                    "delta_error_threshold": 0.005,
+                    "delta_shear_error_threshold": 0.03,
+                    "error_threshold": 0.003,
+                }
+                self.force_controller = demo(
+                    sparsh_cfg,
+                    self.robot,
+                    [self.digit_sensors["digit_1"], self.digit_sensors["digit_2"]],
+                    force_controller_parameters,
+                    run_model=False,
+                )
             
             print("Initialization complete!")
             return True
@@ -328,11 +331,11 @@ class RobotInteractiveController:
                 print(f"Error loading extrinsics for {camera_name}: {e}")
                 self.camera_extrinsics[camera_name] = np.eye(4)
 
-    def run(self, cfg):
+    def run(self, sparsh_cfg):
         """
         Main execution loop.
         """
-        if not self.initialize(cfg):
+        if not self.initialize(sparsh_cfg):
             print("Failed to initialize system")
             return
 
@@ -632,6 +635,10 @@ class RobotInteractiveController:
 
             # Record RealSense data
             for i, rs_name in enumerate(["rs_D435", "rs_D405"], 1):
+                if i == 1:
+                    i = "D435"
+                elif i == 2:
+                    i = "D405"
                 key = f"rs{i}_color_images"
                 if rs_name in self.camera_images:
                     self.recordings[key].append(self.camera_images[rs_name])
@@ -916,10 +923,10 @@ class RobotInteractiveController:
 
             # Handle gripper controls
             elif key == ord("t"):  # Open gripper
-                self._adjust_gripper(0.1)
+                self._adjust_gripper(self.GRIPPER_INCREMENT)
                 return True
             elif key == ord("r"):  # Close gripper
-                self._adjust_gripper(-0.1)
+                self._adjust_gripper(-self.GRIPPER_INCREMENT)
                 return True
             elif key == ord("b"):  # Gripper open command
                 print(self.robot.call("gripper_open"))
@@ -938,11 +945,6 @@ class RobotInteractiveController:
                     print(tactile_images_np.shape)
                     # append to recordings np array but not in one slot rather concatenate
                     # self.recordings['digit1_frames'].append(tactile_images) #TODO record from control loop
-
-
-
-
-
             elif key == ord("m"):
                 # go to mask centroid
                 if self.mask_centroid is None:
@@ -1170,16 +1172,17 @@ def main():
     controller = RobotInteractiveController(
         robot_url="http://172.29.4.15:8080/RPC2",
         digit_serials=("D20866","D20955"),
-        enable_recording=False,  # Set to True to enable recording
+        enable_recording=True,  # Set to True to enable recording
         window_size={"orbbec":(1920, 1080),"rs_D435":(640, 480),"rs_D405":(640, 480)},  # Set window size for each camera
         enable_realsense=True,  # Enable RealSense cameras
         enable_orbbec=True,  # Enable Orbbec camera
-        enable_sam2=True,  # Enable SAM2 segmentation
-        sam2_checkpoint="/mnt/dataset_drive/ayad/phantom-touch/models/sam2/checkpoints/sam2.1_hiera_small.pt"  # Path to SAM2 checkpoint
+        enable_sam2=False,  # Enable SAM2 segmentation
+        sam2_checkpoint="/mnt/dataset_drive/ayad/phantom-touch/models/sam2/checkpoints/sam2.1_hiera_small.pt",  # Path to SAM2 checkpoint
+        enable_force_controller=False,  # Enable force estimation controller
     )
-    cfg = OmegaConf.load("sparsh/config/force_estimation.yaml")
+    sparsh_cfg = OmegaConf.load("sparsh/config/force_estimation.yaml")
     # Run the controller
-    controller.run(cfg)
+    controller.run(sparsh_cfg)
 
 
 if __name__ == "__main__":

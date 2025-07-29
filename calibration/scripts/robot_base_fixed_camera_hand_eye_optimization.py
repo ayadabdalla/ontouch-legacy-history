@@ -9,7 +9,7 @@ from utils.transformations import (
 )
 
 # script configurations
-repository_directory = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+repository_directory = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 print(f"Repository directory: {repository_directory}")
 camera_name = "realsense_opposite"
 
@@ -49,8 +49,8 @@ for camera_file in camera_files:
 print(f"Loaded {len(Ts_marker_board_in_camera)} transforms from camera to marker board")
 print(f"Loaded {len(Ts_tcp_in_robot)} transforms from robot to marker board")
 # invert all markers to camera transforms
-c_T_ms = Ts_marker_board_in_camera[:70]
-r_T_hs = Ts_tcp_in_robot[:70]
+c_T_ms = Ts_marker_board_in_camera
+r_T_hs = Ts_tcp_in_robot
 def pose_loss(a, b):
     a_T_b = inverse_transform(a).dot(b)
     rel_pos, rel_orn = matrix_to_pos_orn(a_T_b)
