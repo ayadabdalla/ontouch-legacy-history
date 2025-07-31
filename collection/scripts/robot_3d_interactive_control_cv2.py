@@ -33,10 +33,12 @@ class RobotInteractiveController:
     MIN_DEPTH = {
         "orbbec": 500,  # mm
         "rs_D435": 280,  # mm
+        "rs_D405": 700,  # 10^-4m
     }
     MAX_DEPTH = {
         "orbbec": 3860,  # mm
         "rs_D435": 10000,  # mm
+        "rs_D405": 10000,  # 10^-4m
     }
 
     CONTROL_INCREMENT = 0.02  # Amount to move joints per keypress
@@ -45,8 +47,7 @@ class RobotInteractiveController:
 
     # Camera intrinsics
     CAMERA_INTRINSICS = {
-        "orbbec": {"fx": 1124.38, "fy": 1123.93, "cx": 951.31, "cy": 543.694},
-        "rs_D435": {"cx": 324.75, "cy": 244.7, "fx": 606.77, "fy": 607},
+        "orbbec": {"fx": 1124.38, "fy": 1123.93, "cx": 951.31, "cy": 543.694},        
     }
 
     CAMERA_RESOLUTIONS = {
@@ -59,7 +60,7 @@ class RobotInteractiveController:
     CAMERA_EXTRINSICS_PATHS = {
         "rs_D435": "/home/epon04yc/ontouch/calibration/data/realsense_opposite/robotbase_camera_transform_realsense_opposite_fr4.npy",
         "orbbec": "/home/epon04yc/ontouch/calibration/data/orbbec/robotbase_camera_transform_orbbec_fr4.npy",
-        "rs_D405": "/home/epon04yc/ontouch/calibration/data/realsense/robotbase_camera_transform_realsense_fr4.npy",
+        "rs_D405": "/home/epon04yc/ontouch/calibration/data/realsense_D405_Side/robotbase_camera_transform_realsense_D405_Side_fr4.npy",
     }
     
     # RealSense camera serial numbers
@@ -781,7 +782,7 @@ class RobotInteractiveController:
             pixel_z = self.depth_data[pixel_y, pixel_x]
             if pixel_z <= self.MIN_DEPTH[self.active_camera] or pixel_z >= self.MAX_DEPTH[self.active_camera]:
                 print("Invalid depth value")
-                print(f"Depth at ({pixel_x}, {pixel_y}): {pixel_z} mm")
+                print(f"Depth at ({pixel_x}, {pixel_y}): {pixel_z} mm or 0.1mm for D405")
                 return
 
             # Use the appropriate camera extrinsics
@@ -789,18 +790,19 @@ class RobotInteractiveController:
                 self.active_camera, np.eye(4)
             )
 
-            # Calculate 3D position
+            scale = 1 / self.camera_depth_data_scale.get(self.active_camera, 1/1000.0)
+
             translation = [
                 (pixel_x - self.CAMERA_INTRINSICS[self.active_camera]["cx"])
                 * pixel_z
                 / self.CAMERA_INTRINSICS[self.active_camera]["fx"]
-                / 1000.0,
+                / scale,
                 (pixel_y - self.CAMERA_INTRINSICS[self.active_camera]["cy"])
                 * pixel_z
                 / self.CAMERA_INTRINSICS[self.active_camera]["fy"]
-                / 1000.0,
-                pixel_z / 1000.0,
-            ]#TODO: remove scale hardcode
+                / scale,
+                pixel_z / scale]
+
 
             # Apply camera extrinsics
             translation = (
@@ -1172,7 +1174,7 @@ def main():
     controller = RobotInteractiveController(
         robot_url="http://172.29.4.15:8080/RPC2",
         digit_serials=("D20866","D20955"),
-        enable_recording=True,  # Set to True to enable recording
+        enable_recording=False,  # Set to True to enable recording
         window_size={"orbbec":(1920, 1080),"rs_D435":(640, 480),"rs_D405":(640, 480)},  # Set window size for each camera
         enable_realsense=True,  # Enable RealSense cameras
         enable_orbbec=True,  # Enable Orbbec camera

@@ -385,12 +385,12 @@ class DataManager:
     
     def __init__(self, args):
         self.args = args
-        self.data_directory = "data/realsense_opposite/"
-        os.makedirs(self.data_directory, exist_ok=True)
+        self.args.data_directory = "data/realsense_D405_Side/"
+        os.makedirs(self.args.data_directory, exist_ok=True)
     
     def save_transformation_matrix(self, transformation_matrix, timestamp):
         """Save transformation matrix to file"""
-        output_path = os.path.splitext(self.args.input)[0] + f"_transform_{timestamp}.npy"
+        output_path = os.path.splitext(self.args.image_path)[0] + f"_transform_{timestamp}.npy"
         np.save(output_path, transformation_matrix)
     
     def save_robot_pose(self, pose, timestamp):
@@ -399,7 +399,7 @@ class DataManager:
     
     def save_detection_result(self, image, frame_index):
         """Save detection result image"""
-        output_path = os.path.splitext(self.args.input)[0] + f"_detected_{frame_index}.png"
+        output_path = os.path.splitext(self.args.image_path)[0] + f"_detected_{frame_index}.png"
         cv2.imwrite(output_path, image)
         # print(f"Detection result saved to {output_path}")
 
@@ -442,7 +442,7 @@ class KalibrCalibrationSystem:
 
         # Construct camera matrix from fx, fy, cx and cy
         # Initialize camera stream
-        self.camera.initialize_stream("244222071045",cfg=self.args, expose=False)
+        self.camera.initialize_stream("218622278131",cfg=self.args, expose=False)
         intrinsic_matrix = self.camera.get_intrinsics()
         self.camera_matrix = np.array(
             [[intrinsic_matrix['fx'], 0, intrinsic_matrix['ppx']], 

@@ -63,11 +63,13 @@ class ImageDisplayer:
                               rs1_images: Optional[np.ndarray] = None, 
                               rs2_images: Optional[np.ndarray] = None, 
                               orbbec_images: Optional[np.ndarray] = None, 
+                              digit_1_frames: Optional[np.ndarray] = None,
+                              digit_2_frames: Optional[np.ndarray] = None,
                               grips: Optional[np.ndarray] = None) -> None:
         """Display images where grip value is below threshold."""
         # Determine which images are available and non-empty
         available_images = [
-            img for img in [rs1_images, rs2_images, orbbec_images] 
+            img for img in [rs1_images, rs2_images, orbbec_images, digit_1_frames, digit_2_frames] 
             if img is not None and len(img) > 0
         ]
         
@@ -90,6 +92,8 @@ class ImageDisplayer:
                     rs1_images[i] if rs1_images is not None and i < len(rs1_images) else None,
                     rs2_images[i] if rs2_images is not None and i < len(rs2_images) else None, 
                     orbbec_images[i] if orbbec_images is not None and i < len(orbbec_images) else None,
+                    digit_1_frames[i] if digit_1_frames is not None and i < len(digit_1_frames) else None,
+                    digit_2_frames[i] if digit_2_frames is not None and i < len(digit_2_frames) else None,
                     i
                 )
     
@@ -97,6 +101,8 @@ class ImageDisplayer:
                           img_rs1: Optional[np.ndarray], 
                           img_rs2: Optional[np.ndarray], 
                           img_orbbec: Optional[np.ndarray], 
+                          img_digit_1: Optional[np.ndarray],
+                          img_digit_2: Optional[np.ndarray],
                           index: int) -> None:
         """Display a set of images for a given index."""
         if img_rs1 is not None:
@@ -111,6 +117,16 @@ class ImageDisplayer:
         
         if img_orbbec is not None:
             cv2.imshow("orbbec_image", img_orbbec)
+            cv2.waitKey(0)
+
+        if img_digit_1 is not None:
+            img_digit_1_rgb = cv2.cvtColor(img_digit_1, cv2.COLOR_BGR2RGB)
+            cv2.imshow("digit_1_image", img_digit_1_rgb)
+            cv2.waitKey(0)
+        
+        if img_digit_2 is not None:
+            img_digit_2_rgb = cv2.cvtColor(img_digit_2, cv2.COLOR_BGR2RGB)
+            cv2.imshow("digit_2_image", img_digit_2_rgb)
             cv2.waitKey(0)
         
         print(f"Image index: {index}")
@@ -477,7 +493,7 @@ class DataCollectionProcessor:
                 print(f"{scale_key}: {self.collection_set[scale_key]}")
         
         # Print array shapes
-        image_keys = ['rsD405_depth_data', 'rsD435_depth_data', 'orbbec_color_images']
+        image_keys = ['rsD405_color_images', 'rsD435_color_images', 'orbbec_color_images']
         for key in image_keys:
             if key in self.collection_set:
                 data = self.collection_set[key]
@@ -489,9 +505,11 @@ class DataCollectionProcessor:
             return
         
         # Get available image data (flexible - doesn't require all keys)
-        rs1_images = self.collection_set.get('rsD405_depth_data')
-        rs2_images = self.collection_set.get('rsD435_depth_data') 
+        rs1_images = self.collection_set.get('rsD405_color_images')
+        rs2_images = self.collection_set.get('rsD435_color_images') 
         orbbec_images = self.collection_set.get('orbbec_color_images')
+        digit_1_frames = self.collection_set.get('digit1_frames')
+        digit_2_frames = self.collection_set.get('digit2_frames')
         grips = self.collection_set.get('gripper_widths')
         
         # Display whatever images are available
@@ -500,6 +518,8 @@ class DataCollectionProcessor:
                 rs1_images=rs1_images,
                 rs2_images=rs2_images,
                 orbbec_images=orbbec_images,
+                digit_1_frames=digit_1_frames,
+                digit_2_frames=digit_2_frames,
                 grips=grips
             )
     
@@ -581,18 +601,17 @@ def main():
     # Configuration
     collection_dir = '/home/epon04yc/ontouch/data/recordings/pick_and_place'
     file_names = os.listdir(collection_dir)
-    file_names=['recording_1753781977.npz']
     print(f"Available files: {file_names}")
     
     # Create and run processor
     for file_name in file_names:
         if not file_name.endswith('.npz'):
             continue
-        processor = DataCollectionProcessor(collection_dir, file_name,display=True)
+        processor = DataCollectionProcessor(collection_dir, file_name,display=False)
         
         try:
             processor.process()
-            # processor.export_data()
+            processor.export_data()
             # verifier = DataVerifier(processor.collection_set, processor.output_base)
             # results = verifier.verify_all_exports()
             
