@@ -47,7 +47,9 @@ class RobotInteractiveController:
 
     # Camera intrinsics
     CAMERA_INTRINSICS = {
-        "orbbec": {"fx": 1124.38, "fy": 1123.93, "cx": 951.31, "cy": 543.694},        
+        "orbbec": {"fx": 1124.38, "fy": 1123.93, "cx": 951.31, "cy": 543.694},       
+        "rs_D435": {"fx": 606.773, "fy": 607.003, "cx": 324.751, "cy": 244.706}, 
+        "rs_D405": {"fx": 390.515, "fy": 390.041, "cx": 322.295, "cy": 241.648},
     }
 
     CAMERA_RESOLUTIONS = {

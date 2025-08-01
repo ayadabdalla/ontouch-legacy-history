@@ -106,9 +106,9 @@ def combine_images_grid(images, labels, grid_cols=3):
     return combined
 
 if __name__ == "__main__":
-    folder_path = '/mnt/dataset_drive/ayad/data/recordings/pick_and_place/extracted_recording_1751038410/digit2_frames'
-    second_digit_path = '/mnt/dataset_drive/ayad/data/recordings/pick_and_place/extracted_recording_1751038410/digit1_frames'
-    rgb_images_path = '/mnt/dataset_drive/ayad/data/recordings/pick_and_place/extracted_recording_1751038410/orbbec_color_images'
+    folder_path = '/home/epon04yc/ontouch/data/recordings/pick_and_place/extracted_recording_1753781977/digit2_frames'
+    second_digit_path = '/home/epon04yc/ontouch/data/recordings/pick_and_place/extracted_recording_1753781977/digit1_frames'
+    rgb_images_path = '/home/epon04yc/ontouch/data/recordings/pick_and_place/extracted_recording_1753781977/rsD405_color_images'
     target_object_path = '/mnt/dataset_drive/ayad/data/download.jpeg'
     
     images = load_images_from_folder(folder_path)
@@ -144,11 +144,11 @@ if __name__ == "__main__":
     # ref_combined = combine_images_grid(ref_images, ref_labels, grid_cols=3)
     # cv2.imshow('Reference Images', ref_combined)
     
-    for i, img in enumerate(images[4:168], start=4):
+    for i, img in enumerate(images[4:], start=4):
         # diff_highlighted, binary_diff = highlight_differences(ref_image, img)
         print(f"Processing image {i} for differences...")
         
-        if i > 100:
+        if i > 600:
             rgb_image = rgb_images[i]
 
             
@@ -181,7 +181,7 @@ if __name__ == "__main__":
             # Show combined display
             cv2.imshow('Optical Based Touch Sensing: Digit', combined_display)
             
-            if i == 101:
+            if i == 601:
                 cv2.waitKey(0)  # Wait indefinitely for a key press
             else:
                 cv2.waitKey(1)
