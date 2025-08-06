@@ -1,3 +1,4 @@
+# main.py
 # ******************************************************************************
 #  Copyright (c) 2024 Orbbec 3D Technology, Inc
 #
@@ -5,7 +6,7 @@
 #  you may not use this file except in compliance with the License.
 #  You may obtain a copy of the License at
 #
-#      http:# www.apache.org/licenses/LICENSE-2.0
+#      http://www.apache.org/licenses/LICENSE-2.0
 #
 #  Unless required by applicable law or agreed to in writing, software
 #  distributed under the License is distributed on an "AS IS" BASIS,
@@ -13,90 +14,86 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 # ******************************************************************************
+
 import argparse
 import sys
 import cv2
-import numpy as np
-from pyorbbecsdk import Pipeline, Config, AlignFilter, OBSensorType, OBStreamType
-from utils.orbbec_utils import frame_to_bgr_image
+
+# import the camera wrapper
+from camera.orbbec_camera import OrbbecCamera
+
 ESC_KEY = 27
 
-MIN_DEPTH = 20  # 20mm
-MAX_DEPTH = 10000  # 10000mm
-# Temporal filter for smoothing depth data over time
 
 def main(argv):
+    """
+    Entry point for the Orbbec RGB-D camera streaming application.
 
-    pipeline = Pipeline()
-    config = Config()
+    This function initializes the Orbbec camera stream, optionally enabling 
+    hardware frame synchronization, and processes RGB-D frames in real-time 
+    for visualization.
+
+    Args:
+        argv (list): Command-line arguments passed to the script.
+
+    Command-line Arguments:
+        -s, --enable_sync (bool, default=True): Enable hardware frame synchronization.
+
+    Raises:
+        RuntimeError: If the camera stream fails to initialize after 100 attempts.
+
+    Behavior:
+        - Initializes the Orbbec camera stream with the specified synchronization flag.
+        - Continuously retrieves aligned RGB-D frames and visualizes them.
+        - Logs the depth scale for each frame.
+        - Handles graceful termination on `ESC` key press or `KeyboardInterrupt`.
+    """
     parser = argparse.ArgumentParser()
-    parser.add_argument("-s", "--enable_sync", help="enable sync", type=bool, default=True)
+    parser.add_argument(
+        "-s", "--enable_sync",
+        help="Enable hardware frame synchronization (default: True)",
+        type=bool,
+        default=True
+    )
     args = parser.parse_args(argv)
 
-    enable_sync = args.enable_sync
-    try:
-        profile_list = pipeline.get_stream_profile_list(OBSensorType.COLOR_SENSOR)
-        color_profile = profile_list.get_default_video_stream_profile()
-        config.enable_stream(color_profile)
-        profile_list = pipeline.get_stream_profile_list(OBSensorType.DEPTH_SENSOR)
-        depth_profile = profile_list.get_default_video_stream_profile()
-        config.enable_stream(depth_profile)
-    except Exception as e:
-        print(e)
-        return
-
-    if enable_sync:
+    # initialize and start the Orbbec stream (respecting sync flag)
+    camera = OrbbecCamera()
+    pipeline = None
+    for _ in range(1000):
         try:
-            pipeline.enable_frame_sync()
+            pipeline = camera.initialize_stream(enable_sync=args.enable_sync)
+            if pipeline:
+                break
         except Exception as e:
-            print(e)
+            print(f"Retrying due to error: {e}")
+    if not pipeline:
+        raise RuntimeError("Failed to initialize stream after 1000 attempts")
 
     try:
-        pipeline.start(config)
-    except Exception as e:
-        print(e)
-        return
+        while True:
+            # get aligned and filtered frames
+            color, depth, depth_scale = camera.get_aligned_rgbd(timeout_ms=1000)
+            if color is None or depth is None:
+                continue
+            # log the depth scale
+            print(f"Depth scale: {depth_scale} mm/step")
+            # visualize color and depth
+            cv2.imshow("color", color)
+            depth_vis = cv2.normalize(
+                depth, None, 0, 255,
+                cv2.NORM_MINMAX, dtype=cv2.CV_8U
+            )
+            cv2.imshow("depth", depth_vis)
 
-    align_filter = AlignFilter(align_to_stream=OBStreamType.COLOR_STREAM)
-
-    while True:
-        try:
-            frames = pipeline.wait_for_frames(100)
-            if not frames:
-                continue
-            color_frame = frames.get_color_frame()
-            depth_frame = frames.get_depth_frame()
-            if not color_frame or not depth_frame:
-                continue
-            frames = align_filter.process(frames)
-            if not frames:
-                continue
-            frames  = frames.as_frame_set()
-            color_frame = frames.get_color_frame()
-            depth_frame = frames.get_depth_frame()
-            if not color_frame or not depth_frame:
-                continue
-
-            color_image = frame_to_bgr_image(color_frame)
-            if color_image is None:
-                print("Failed to convert frame to image")
-                continue
-            try:
-                depth_data = np.frombuffer(depth_frame.get_data(), dtype=np.uint16).reshape(
-                    (depth_frame.get_height(), depth_frame.get_width()))
-            except ValueError:
-                print("Failed to reshape depth data")
-                continue
-            depth_data = depth_data.astype(np.float32) * depth_frame.get_depth_scale()
-            depth_data = np.where((depth_data > MIN_DEPTH) & (depth_data < MAX_DEPTH), depth_data, 0)
-            cv2.imshow("color", color_image)
-            depth_show = cv2.normalize(depth_data, None, 0, 255, cv2.NORM_MINMAX, dtype=cv2.CV_8U)
-            cv2.imshow("depth", depth_show)
-            cv2.waitKey(0)
-        except KeyboardInterrupt:
-            break
-    cv2.destroyAllWindows()
-    pipeline.stop()
+            if (cv2.waitKey(1) & 0xFF) == ESC_KEY:
+                break
+    except KeyboardInterrupt:
+        pass
+    finally:
+        cv2.destroyAllWindows()
+        if pipeline:
+            pipeline.stop()
 
 
 if __name__ == "__main__":

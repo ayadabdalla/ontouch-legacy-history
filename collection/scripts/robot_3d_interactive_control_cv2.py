@@ -1,17 +1,21 @@
+# python dependencies
 import os
 import signal
 import sys
 import cv2
 import numpy as np
 from omegaconf import OmegaConf
-from playground.rpc_client import RPCClient
-from pyorbbecsdk import AlignFilter, Config, OBSensorType, OBStreamType, Pipeline
-from utils.orbbec_utils import frame_to_bgr_image
 from scipy.spatial.transform import Rotation as R
-from digit_interface import Digit
-from calibration.kalibr_detector import RealSenseCamera
 import time
 from typing import List, Optional, Dict, Tuple
+
+# repository dependencies
+from clients.rpc_client import RPCClient
+from camera.camera import RealSenseCamera
+from camera.camera import OrbbecCamera
+
+# device libraries
+from digit_interface import Digit
 
 
 class RobotInteractiveController:
@@ -27,46 +31,6 @@ class RobotInteractiveController:
     - Multi-camera support with synchronized display
     - SAM2 object segmentation with point prompts
     """
-
-    # Constants
-    # Depth range constants (adjusted based on camera type), data from official documentation
-    MIN_DEPTH = {
-        "orbbec": 500,  # mm
-        "rs_D435": 280,  # mm
-        "rs_D405": 700,  # 10^-4m
-    }
-    MAX_DEPTH = {
-        "orbbec": 3860,  # mm
-        "rs_D435": 10000,  # mm
-        "rs_D405": 10000,  # 10^-4m, double the depth range specified for the best performance
-    }
-
-    CONTROL_INCREMENT = 0.02  # Amount to move joints per keypress
-    ROTATION_INCREMENT = 0.1  # Amount to rotate joints per keypress
-    GRIPPER_INCREMENT = 0.1  # Amount to open/close gripper per keypress
-
-    # Camera intrinsics
-    CAMERA_INTRINSICS = {
-        "orbbec": {"fx": 1124.38, "fy": 1123.93, "cx": 951.31, "cy": 543.694},       
-        "rs_D435": {"fx": 606.773, "fy": 607.003, "cx": 324.751, "cy": 244.706}, 
-        "rs_D405": {"fx": 390.515, "fy": 390.041, "cx": 322.295, "cy": 241.648},
-    }
-
-    CAMERA_RESOLUTIONS = {
-        "orbbec": (1920, 1080),  # Orbbec camera resolution
-        "rs_D435": (640, 480),  # RealSense D435 resolution
-        "rs_D405": (640, 480),  # RealSense D405 resolution
-    }
-
-    # Camera extrinsics paths
-    CAMERA_EXTRINSICS_PATHS = {
-        "rs_D435": "/home/epon04yc/ontouch/calibration/data/realsense_opposite/robotbase_camera_transform_realsense_opposite_fr4.npy",
-        "orbbec": "/home/epon04yc/ontouch/calibration/data/orbbec/robotbase_camera_transform_orbbec_fr4.npy",
-        "rs_D405": "/home/epon04yc/ontouch/calibration/data/realsense_D405_Side/robotbase_camera_transform_realsense_D405_Side_fr4.npy",
-    }
-    
-    # RealSense camera serial numbers
-    REALSENSE_SERIALS = {"rs_D435": "244222071045", "rs_D405": "218622278131"}
 
     def __init__(
         self,
@@ -108,8 +72,6 @@ class RobotInteractiveController:
         self.realsene_D435_cfg = OmegaConf.load("/home/epon04yc/ontouch/calibration/conf/kalibr.yaml")
         # Initialize components
         self.robot: Optional[RPCClient] = None
-        self.pipeline: Optional[Pipeline] = None
-        self.align_filter: Optional[AlignFilter] = None
         self.digit_sensors: Dict[str, Digit] = {}
         self.force_controller = None
         self.mask_centroid: Optional[Tuple[int, int]] = None  # Centroid of the segmentation mask
@@ -213,10 +175,8 @@ class RobotInteractiveController:
                 print("Setting up Orbbec camera pipeline...")
                 for i in range(20):
                     try:
-                        self.pipeline = self._setup_orbbec_pipeline()
-                        self.align_filter = AlignFilter(
-                            align_to_stream=OBStreamType.COLOR_STREAM
-                        )
+                        orbbec_camera = OrbbecCamera()
+                        orbbec_camera.initialize_stream(enable_sync=True)
                         break
                     except Exception as e:
                         print(f"Error setting up Orbbec camera pipeline: {e}")
@@ -561,41 +521,6 @@ class RobotInteractiveController:
             )
 
         return depth_colormap
-
-    def _get_orbbec_frames(self) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
-        """Get aligned color and depth frames from Orbbec camera."""
-        try:
-            frames = self.pipeline.wait_for_frames(1000)
-            if not frames:
-                return None, None
-
-            frames = self.align_filter.process(frames).as_frame_set()
-            color_frame = frames.get_color_frame()
-            depth_frame = frames.get_depth_frame()
-
-            if not color_frame or not depth_frame:
-                return None, None
-
-            color_image = frame_to_bgr_image(color_frame)
-            if color_image is None:
-                return None, None
-
-            depth_data = np.frombuffer(depth_frame.get_data(), dtype=np.uint16).reshape(
-                (depth_frame.get_height(), depth_frame.get_width())
-            )
-
-            depth_data = depth_data.astype(np.float32)
-            depth_data = np.where(
-                (depth_data > self.MIN_DEPTH["orbbec"]) & (depth_data < self.MAX_DEPTH["orbbec"]),
-                depth_data,
-                0,
-            )
-
-            return color_image, depth_data
-
-        except Exception as e:
-            print(f"Error getting Orbbec frames: {e}")
-            return None, None
 
     def _record_frame(self):
         """Record current frame data from all cameras."""
@@ -1064,25 +989,6 @@ class RobotInteractiveController:
         except Exception as e:
             print(f"Error checking robot velocity: {e}")
             return False
-
-    def _setup_orbbec_pipeline(self) -> Pipeline:
-        """Setup Orbbec camera pipeline."""
-        pipeline = Pipeline()
-        config = Config()
-
-        color_profile = pipeline.get_stream_profile_list(
-            OBSensorType.COLOR_SENSOR
-        ).get_default_video_stream_profile()
-        depth_profile = pipeline.get_stream_profile_list(
-            OBSensorType.DEPTH_SENSOR
-        ).get_default_video_stream_profile()
-
-        config.enable_stream(color_profile)
-        config.enable_stream(depth_profile)
-        pipeline.enable_frame_sync()
-        pipeline.start(config)
-
-        return pipeline
 
     def _print_instructions(self):
         """Print control instructions to console."""

@@ -1,0 +1,108 @@
+# camera/orbbec_camera.py
+# Modular Orbbec camera wrapper
+
+import cv2
+import numpy as np
+from typing import Optional, Tuple
+
+from pyorbbecsdk import (
+    Config, OBError, OBSensorType, OBFormat, FrameSet,
+    Pipeline, AlignFilter, OBStreamType
+)
+from utils.orbbec_utils import frame_to_bgr_image
+from camera.camera import CameraInterface
+
+
+class OrbbecCamera(CameraInterface):
+    """Orbbec camera implementation"""
+    # depth range thresholds (in millimeters)
+    MIN_DEPTH = 20
+    MAX_DEPTH = 10000
+
+    def initialize_stream(self, enable_sync: bool = True):
+        """Initialize streams, cache depth scale and alignment filter."""
+        config = Config()
+        self.pipeline = Pipeline()
+
+        # color stream setup
+        profiles = self.pipeline.get_stream_profile_list(OBSensorType.COLOR_SENSOR)
+        color_profile = profiles.get_default_video_stream_profile()
+
+
+        # depth stream setup
+        depth_profile = self.pipeline.get_stream_profile_list(OBSensorType.DEPTH_SENSOR).get_default_video_stream_profile()
+
+        config.enable_stream(color_profile)
+        config.enable_stream(depth_profile)
+
+        # optional frame sync
+        if enable_sync:
+            self.pipeline.enable_frame_sync()
+
+        self.pipeline.start(config)
+        self.align_filter = AlignFilter(align_to_stream=OBStreamType.COLOR_STREAM)
+
+        print("Orbbec stream started")
+        return self.pipeline
+
+    def _warmup_frames(self, count: int = 20, timeout_ms: int = 100):
+        """Discard initial frames for sensor stability."""
+        for _ in range(count):
+            self.pipeline.wait_for_frames(timeout_ms)
+
+    def get_image_from_stream(self, frame_index: int = 0) -> Optional[np.ndarray]:
+        """Grab a single color image, applying warm-up on first call."""
+        if not hasattr(self, 'pipeline') or self.pipeline is None:
+            return None
+
+        if frame_index == 0:
+            # warm-up then fetch
+            self._warmup_frames()
+            frames = self.pipeline.wait_for_frames(5000)
+        else:
+            frames = self.pipeline.wait_for_frames(1000)
+
+        if frames is None:
+            return None
+        c = frames.get_color_frame()
+        if c is None:
+            return None
+
+        img = c.get_data().reshape((c.get_height(), c.get_width(), 3))
+        return cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+
+    def get_aligned_rgbd(
+        self, timeout_ms: int = 1000
+    ) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
+        """Return (BGR, float32 depth) with scale and range filtering applied."""
+        if not hasattr(self, 'pipeline') or self.pipeline is None:
+            return None, None
+
+        frames  = self.pipeline.wait_for_frames(timeout_ms)
+        if frames.get_color_frame() is None or frames.get_depth_frame() is None:
+            return None, None, None
+ 
+        # align depth to color
+        aligned = self.align_filter.process(frames).as_frame_set()
+        c = aligned.get_color_frame()
+        d = aligned.get_depth_frame()
+        if c is None or d is None:
+            return None, None, None
+        depth_scale = d.get_depth_scale() # in mm/step
+
+        # color conversion
+        color = frame_to_bgr_image(c)
+
+        # raw depth buffer to float32 and scale
+        h, w = d.get_height(), d.get_width()
+        depth_raw = np.frombuffer(d.get_data(), dtype=np.uint16).reshape((h, w))
+        depth = depth_raw.astype(np.float32) * depth_scale
+
+        # threshold out-of-range
+        depth = np.where(
+            (depth > self.MIN_DEPTH) & (depth < self.MAX_DEPTH),
+            depth,
+            0
+        )
+
+        return color, depth, depth_scale

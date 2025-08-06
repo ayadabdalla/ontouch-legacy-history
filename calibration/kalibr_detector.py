@@ -5,7 +5,7 @@ import numpy as np
 import yaml
 import os
 from omegaconf import OmegaConf
-from playground.rpc_client import RPCClient
+from clients.rpc_client import RPCClient
 import logging
 from camera.camera import RealSenseCamera
 from camera.camera import OrbbecCamera

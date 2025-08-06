@@ -7,7 +7,7 @@ import cv2
 import time
 import hydra
 
-from playground.rpc_client import RPCClient
+from clients.rpc_client import RPCClient
 
 
 def demo(

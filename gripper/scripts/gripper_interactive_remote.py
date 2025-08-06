@@ -1,4 +1,4 @@
-from playground.rpc_client import RPCClient
+from clients.rpc_client import RPCClient
 import sys
 import termios
 import tty

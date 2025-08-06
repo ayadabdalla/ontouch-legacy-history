@@ -1,4 +1,4 @@
-from playground.rpc_client import RPCClient
+from clients.rpc_client import RPCClient
 import numpy as np
 from scipy.spatial.transform import Rotation as R
 

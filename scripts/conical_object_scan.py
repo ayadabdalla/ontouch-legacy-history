@@ -8,7 +8,7 @@ import json
 from datetime import datetime
 
 # Import repo modules
-from playground.rpc_client import RPCClient
+from clients.rpc_client import RPCClient
 from utils.robot import (
     ROBOT_IP,
     generate_step_orientation,

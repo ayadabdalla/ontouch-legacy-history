@@ -76,7 +76,7 @@ class RPCServer:
             # Initialize Desk interface
             self.desk = Desk(ROBOT_IP, USER, PW)
             # Initialize FCI
-            self.fci = FCI(self.desk, unlock=False, lock_when_done=False)
+            self.fci = FCI(self.desk, unlock=True, lock_when_done=False)
             # Get URDF path
             urdf_path = get_urdf_path(
             urdf_path=None, allow_none_if_not_found=False
