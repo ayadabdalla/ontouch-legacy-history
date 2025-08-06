@@ -38,7 +38,7 @@ class RobotInteractiveController:
     MAX_DEPTH = {
         "orbbec": 3860,  # mm
         "rs_D435": 10000,  # mm
-        "rs_D405": 10000,  # 10^-4m
+        "rs_D405": 10000,  # 10^-4m, double the depth range specified for the best performance
     }
 
     CONTROL_INCREMENT = 0.02  # Amount to move joints per keypress
