@@ -11,8 +11,8 @@ from typing import List, Optional, Dict, Tuple
 
 # repository dependencies
 from clients.rpc_client import RPCClient
-from camera.camera import RealSenseCamera
-from camera.camera import OrbbecCamera
+from camera.realsense_camera import RealSenseCamera
+from camera.orbbec_camera import OrbbecCamera
 
 # device libraries
 from digit_interface import Digit
@@ -34,6 +34,7 @@ class RobotInteractiveController:
 
     def __init__(
         self,
+        cfg_path: str = None,
         robot_url: str = "http://172.29.4.15:8000/RPC2",
         digit_serials: Tuple[str, str] = ("D20866", "D20955"),
         enable_recording: bool = False,
@@ -59,6 +60,7 @@ class RobotInteractiveController:
             sam2_model_cfg: SAM2 model configuration file
             sam2_checkpoint: Path to SAM2 checkpoint
         """
+        self.cfg = OmegaConf.load(cfg_path) if cfg_path else OmegaConf.create()
         self.robot_url = robot_url
         self.digit_serials = digit_serials
         self.enable_recording = enable_recording
@@ -78,6 +80,9 @@ class RobotInteractiveController:
 
         # RealSense cameras
         self.realsense_cameras: Dict[str, RealSenseCamera] = {}
+
+        # Orbbec camera
+        self.orbbec_camera: Optional[OrbbecCamera] = None
 
         # Camera extrinsics matrices
         self.camera_extrinsics: Dict[str, np.ndarray] = {}
@@ -175,26 +180,17 @@ class RobotInteractiveController:
                 print("Setting up Orbbec camera pipeline...")
                 for i in range(20):
                     try:
-                        orbbec_camera = OrbbecCamera()
-                        orbbec_camera.initialize_stream(enable_sync=True)
+                        self.orbbec_camera = OrbbecCamera()
+                        self.orbbec_camera.initialize_stream(enable_sync=True)
                         break
                     except Exception as e:
                         print(f"Error setting up Orbbec camera pipeline: {e}")
                         continue
 
-                if self.pipeline is None:
-                    print(
-                        "Failed to initialize Orbbec camera pipeline after multiple attempts"
-                    )
-                    if not self.enable_realsense:
-                        return False
-                else:
-                    print("Orbbec camera pipeline initialized successfully")
-
             # Initialize RealSense cameras
             if self.enable_realsense:
                 print("Initializing RealSense cameras...")
-                for name, serial in self.REALSENSE_SERIALS.items():
+                for name, serial in self.cfg.REALSENSE_SERIALS.items():
                     try:
                         rs_camera = RealSenseCamera()
                         rs_camera.initialize_stream(serial,self.realsene_D435_cfg)
@@ -205,14 +201,13 @@ class RobotInteractiveController:
                         # get camera intrinsics
                         intrinsics = rs_camera.get_intrinsics()
                         print(f"Intrinsics for {name}: {intrinsics}")
-                        self.CAMERA_INTRINSICS[name] = {
+                        self.cfg.CAMERA_INTRINSICS[name] = {
                             "fx": intrinsics["fx"],
                             "fy": intrinsics["fy"],
                             "cx": intrinsics["ppx"],
                             "cy": intrinsics["ppy"],
                         }
                         
-
                     except Exception as e:
                         print(
                             f"Warning: Failed to initialize RealSense camera {name} ({serial}): {e}"
@@ -277,7 +272,7 @@ class RobotInteractiveController:
     def _load_camera_extrinsics(self):
         """Load camera extrinsics matrices from files."""
         # Load RealSense extrinsics
-        for camera_name, path in self.CAMERA_EXTRINSICS_PATHS.items():
+        for camera_name, path in self.cfg.CAMERA_EXTRINSICS_PATHS.items():
             try:
                 if os.path.exists(path):
                     extrinsics = np.load(path)
@@ -325,8 +320,8 @@ class RobotInteractiveController:
     def _process_all_frames(self):
         """Process frames from all active cameras."""
         # Process Orbbec camera
-        if self.enable_orbbec and self.pipeline:
-            color_image, depth_data = self._get_orbbec_frames()
+        if self.enable_orbbec:
+            color_image, depth_data, orbbec_scale = self.orbbec_camera.get_aligned_rgbd() #TODO: use orbbec_scale
             if color_image is not None:
                 self.camera_images["orbbec"] = color_image
                 self.camera_depth_data["orbbec"] = depth_data
@@ -498,7 +493,7 @@ class RobotInteractiveController:
         """Create colorized depth visualization."""
         # Normalize depth data for visualization
         depth_normalized = np.zeros_like(depth_data, dtype=np.uint8)
-        valid_depth = (depth_data > self.MIN_DEPTH[self.active_camera]) & (depth_data < self.MAX_DEPTH[self.active_camera])
+        valid_depth = (depth_data > self.cfg.MIN_DEPTH[self.active_camera]) & (depth_data < self.cfg.MAX_DEPTH[self.active_camera])
 
         if np.any(valid_depth):
             depth_min = np.min(depth_data[valid_depth])
@@ -601,7 +596,7 @@ class RobotInteractiveController:
                 frame = digit.get_frame()
                 cv2.imshow(f"Digit {i+1}", frame)
             except Exception as e:
-                # print(f"Error displaying frame from {key}: {e}")
+                print(f"Error displaying frame from {key}: {e}")
                 pass
 
     def _initialize_opencv_windows(self):
@@ -707,7 +702,7 @@ class RobotInteractiveController:
                 return
 
             pixel_z = self.depth_data[pixel_y, pixel_x]
-            if pixel_z <= self.MIN_DEPTH[self.active_camera] or pixel_z >= self.MAX_DEPTH[self.active_camera]:
+            if pixel_z <= self.cfg.MIN_DEPTH[self.active_camera] or pixel_z >= self.cfg.MAX_DEPTH[self.active_camera]:
                 print("Invalid depth value")
                 print(f"Depth at ({pixel_x}, {pixel_y}): {pixel_z} mm or 0.1mm for D405")
                 return
@@ -720,13 +715,13 @@ class RobotInteractiveController:
             scale = 1 / self.camera_depth_data_scale.get(self.active_camera, 1/1000.0)
 
             translation = [
-                (pixel_x - self.CAMERA_INTRINSICS[self.active_camera]["cx"])
+                (pixel_x - self.cfg.CAMERA_INTRINSICS[self.active_camera]["cx"])
                 * pixel_z
-                / self.CAMERA_INTRINSICS[self.active_camera]["fx"]
+                / self.cfg.CAMERA_INTRINSICS[self.active_camera]["fx"]
                 / scale,
-                (pixel_y - self.CAMERA_INTRINSICS[self.active_camera]["cy"])
+                (pixel_y - self.cfg.CAMERA_INTRINSICS[self.active_camera]["cy"])
                 * pixel_z
-                / self.CAMERA_INTRINSICS[self.active_camera]["fy"]
+                / self.cfg.CAMERA_INTRINSICS[self.active_camera]["fy"]
                 / scale,
                 pixel_z / scale]
 
@@ -771,20 +766,20 @@ class RobotInteractiveController:
                 if self.enable_orbbec:
                     self.active_camera = "orbbec"
                     print("Switched to Orbbec camera")
-                    cv2.resizeWindow(self.main_window, self.CAMERA_RESOLUTIONS["orbbec"][0], self.CAMERA_RESOLUTIONS["orbbec"][1])
+                    cv2.resizeWindow(self.main_window, self.cfg.CAMERA_RESOLUTIONS["orbbec"][0], self.cfg.CAMERA_RESOLUTIONS["orbbec"][1])
                 return True
             elif key == ord("2"):
                 if "rs_D435" in self.realsense_cameras:
                     self.active_camera = "rs_D435"
                     print("Switched to RealSense camera 1")
                     # resize main window to match RealSense camera resolution
-                    cv2.resizeWindow(self.main_window,self.CAMERA_RESOLUTIONS["rs_D435"][0], self.CAMERA_RESOLUTIONS["rs_D435"][1])
+                    cv2.resizeWindow(self.main_window,self.cfg.CAMERA_RESOLUTIONS["rs_D435"][0], self.cfg.CAMERA_RESOLUTIONS["rs_D435"][1])
                 return True
             elif key == ord("3"):
                 if "rs_D405" in self.realsense_cameras:
                     self.active_camera = "rs_D405"
                     print("Switched to RealSense camera 2")
-                    cv2.resizeWindow(self.main_window, self.CAMERA_RESOLUTIONS["rs_D405"][0], self.CAMERA_RESOLUTIONS["rs_D405"][1])
+                    cv2.resizeWindow(self.main_window, self.cfg.CAMERA_RESOLUTIONS["rs_D405"][0], self.cfg.CAMERA_RESOLUTIONS["rs_D405"][1])
                 return True
 
             # Home robot on ESC
@@ -824,38 +819,38 @@ class RobotInteractiveController:
 
             # Handle movement keys
             if key == ord("d"):  # Move +X
-                current_translation[0] += self.CONTROL_INCREMENT
+                current_translation[0] += self.cfg.CONTROL_INCREMENT
             elif key == ord("a"):  # Move -X
-                current_translation[0] -= self.CONTROL_INCREMENT
+                current_translation[0] -= self.cfg.CONTROL_INCREMENT
             elif key == ord("w"):  # Move +Y
-                current_translation[1] += self.CONTROL_INCREMENT
+                current_translation[1] += self.cfg.CONTROL_INCREMENT
             elif key == ord("s"):  # Move -Y
-                current_translation[1] -= self.CONTROL_INCREMENT
+                current_translation[1] -= self.cfg.CONTROL_INCREMENT
             elif key == ord("q"):  # Move +Z
-                current_translation[2] += self.CONTROL_INCREMENT
+                current_translation[2] += self.cfg.CONTROL_INCREMENT
             elif key == ord("z"):  # Move -Z
-                current_translation[2] -= self.CONTROL_INCREMENT
+                current_translation[2] -= self.cfg.CONTROL_INCREMENT
 
             # Handle rotation keys
             elif key == ord("i"):  # Rotate +Z
-                current_rotation[2] += self.ROTATION_INCREMENT
+                current_rotation[2] += self.cfg.ROTATION_INCREMENT
             elif key == ord("k"):  # Rotate -Z
-                current_rotation[2] -= self.ROTATION_INCREMENT
+                current_rotation[2] -= self.cfg.ROTATION_INCREMENT
             elif key == ord("l"):  # Rotate +Y
-                current_rotation[1] += self.ROTATION_INCREMENT
+                current_rotation[1] += self.cfg.ROTATION_INCREMENT
             elif key == ord("j"):  # Rotate -Y
-                current_rotation[1] -= self.ROTATION_INCREMENT
+                current_rotation[1] -= self.cfg.ROTATION_INCREMENT
             elif key == ord("u"):  # Rotate +X
-                current_rotation[0] += self.ROTATION_INCREMENT
+                current_rotation[0] += self.cfg.ROTATION_INCREMENT
             elif key == ord("o"):  # Rotate -X
-                current_rotation[0] -= self.ROTATION_INCREMENT
+                current_rotation[0] -= self.cfg.ROTATION_INCREMENT
 
             # Handle gripper controls
             elif key == ord("t"):  # Open gripper
-                self._adjust_gripper(self.GRIPPER_INCREMENT)
+                self._adjust_gripper(self.cfg.GRIPPER_INCREMENT)
                 return True
             elif key == ord("r"):  # Close gripper
-                self._adjust_gripper(-self.GRIPPER_INCREMENT)
+                self._adjust_gripper(-self.cfg.GRIPPER_INCREMENT)
                 return True
             elif key == ord("b"):  # Gripper open command
                 print(self.robot.call("gripper_open"))
@@ -900,7 +895,7 @@ class RobotInteractiveController:
                     return True
 
                 pixel_z = self.depth_data[pixel_y, pixel_x]
-                if pixel_z <= self.MIN_DEPTH[self.active_camera] or pixel_z >= self.MAX_DEPTH[self.active_camera]:
+                if pixel_z <= self.cfg.MIN_DEPTH[self.active_camera] or pixel_z >= self.cfg.MAX_DEPTH[self.active_camera]:
                     print("Invalid depth value")
                     print(f"Depth at ({pixel_x}, {pixel_y}): {pixel_z} mm")
                     return True
@@ -912,13 +907,13 @@ class RobotInteractiveController:
 
                 # Calculate 3D position
                 translation = [
-                    (pixel_x - self.CAMERA_INTRINSICS[self.active_camera]["cx"])
+                    (pixel_x - self.cfg.CAMERA_INTRINSICS[self.active_camera]["cx"])
                     * pixel_z
-                    / self.CAMERA_INTRINSICS[self.active_camera]["fx"]
+                    / self.cfg.CAMERA_INTRINSICS[self.active_camera]["fx"]
                     / 1000.0,
-                    (pixel_y - self.CAMERA_INTRINSICS[self.active_camera]["cy"])
+                    (pixel_y - self.cfg.CAMERA_INTRINSICS[self.active_camera]["cy"])
                     * pixel_z
-                    / self.CAMERA_INTRINSICS[self.active_camera]["fy"]
+                    / self.cfg.CAMERA_INTRINSICS[self.active_camera]["fy"]
                     / 1000.0,
                     pixel_z / 1000.0,
                 ]#TODO: remove scale hardcode
@@ -1080,7 +1075,8 @@ def main():
     """Main entry point with example usage."""
     # Create controller with all cameras enabled
     controller = RobotInteractiveController(
-        robot_url="http://172.29.4.15:8080/RPC2",
+        cfg_path = "/home/epon04yc/ontouch/collection/config/interactive_controller_cfg.yaml",# TODO: remove hardcode
+        robot_url="http://172.29.4.15:8079/RPC2",
         digit_serials=("D20866","D20955"),
         enable_recording=False,  # Set to True to enable recording
         window_size={"orbbec":(1920, 1080),"rs_D435":(640, 480),"rs_D405":(640, 480)},  # Set window size for each camera
