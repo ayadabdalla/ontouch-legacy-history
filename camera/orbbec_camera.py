@@ -72,7 +72,7 @@ class OrbbecCamera(CameraInterface):
         return cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
 
     def get_aligned_rgbd(
-        self, timeout_ms: int = 1000
+        self, timeout_ms: int = 100
     ) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
         """Return (BGR, float32 depth) with scale and range filtering applied."""
         if not hasattr(self, 'pipeline') or self.pipeline is None:
@@ -106,3 +106,14 @@ class OrbbecCamera(CameraInterface):
         )
 
         return color, depth, depth_scale
+    
+    def stop_stream(self):
+        """Stop the Orbbec camera stream."""
+        if hasattr(self, 'pipeline') and self.pipeline is not None:
+            try:
+                self.pipeline.stop()
+                print("Orbbec stream stopped")
+            except OBError as e:
+                print(f"Error stopping Orbbec pipeline: {e}")
+        else:
+            print("No Orbbec pipeline to stop.")

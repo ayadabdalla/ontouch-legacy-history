@@ -1,3 +1,4 @@
+from multiprocessing import Process
 import os
 from digit_interface import Digit
 import numpy as np
@@ -6,6 +7,7 @@ import torch
 import cv2
 import time
 import hydra
+import threading
 
 from clients.rpc_client import RPCClient
 
@@ -47,12 +49,25 @@ def demo(
         path_outputs=cfg.test.path_outputs,
         config=cfg,
     )
+
     if run_model:
-        demo.run_model()
-        print("*** Demo finished ***")
+        # helper to call run_model and log when it finishes
+        def _run_and_report(demo_instance):
+            demo_instance.run_model()
+            print("*** Demo finished ***")
+
+        # Spawn a completely separate process
+        p = Process(
+            target=_run_and_report,
+            args=(demo,),
+            daemon=True,
+        )
+        p.start()
+        print("*** Demo running in background (non-blocking) ***")
     else:
         print("*** Demo initialized, not running model ***")
         return demo
+
 
 
 def main():

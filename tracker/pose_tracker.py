@@ -104,7 +104,7 @@ class OnlinePoseTracker:
         self,
         *,
         voxel_size: float = 0.005,
-        icp_threshold: float = 0.02,
+        icp_threshold: float = 2,
         downsample: bool = True,
         icp_method: o3d.pipelines.registration.TransformationEstimation | None = None,
         callback: Optional[Callable[[np.ndarray, Dict[str, Any]], None]] = None,
@@ -112,7 +112,7 @@ class OnlinePoseTracker:
         self.voxel_size = voxel_size
         self.icp_threshold = icp_threshold
         self.downsample = downsample
-        self.icp_method = icp_method or o3d.pipelines.registration.TransformationEstimationPointToPlane()
+        self.icp_method = o3d.pipelines.registration.TransformationEstimationPointToPoint()
         self.callback = callback
 
         self.current_pose = np.eye(4)
@@ -136,6 +136,9 @@ class OnlinePoseTracker:
         target: o3d.geometry.PointCloud,
         init: np.ndarray | None = None,
     ) -> tuple[np.ndarray, float, float]:
+        # double-check that source and target are not None or empty
+        if source is None or target is None or len(source.points) == 0 or len(target.points) == 0:
+            return np.eye(4), 0.0, 0.0
         reg = o3d.pipelines.registration.registration_icp(
             source,
             target,
@@ -148,7 +151,7 @@ class OnlinePoseTracker:
     # ------------------------------------------------------------------
     def update(self, pcd_robot: o3d.geometry.PointCloud) -> np.ndarray:  # returns pose_robot
         start = time.time()
-        src = self._preprocess(pcd_robot.copy())
+        src = self._preprocess(pcd_robot)
 
         if not self.is_initialized:
             self.previous_pcd = src
@@ -200,18 +203,17 @@ class StaticTargetPoseTracker(OnlinePoseTracker):
 
     # ------------------------------------------------------------------
     def update(self, pcd_robot: o3d.geometry.PointCloud) -> np.ndarray:
-        src = self._preprocess(pcd_robot.copy())
+        src = self._preprocess(pcd_robot)
 
         # Use previous pose inverse as a good init (object hardly teleports).
-        trans_init = np.linalg.inv(self.current_pose) if self.is_initialized else np.eye(4)
-
+        # trans_init = np.linalg.inv(self.current_pose) if self.is_initialized else np.eye(4)
+        trans_init = np.eye(4)
+        
         T_src2tgt, fit, rmse = self._register_pair(src, self.target_pcd, trans_init)
-
         # Pose of *target* in robot frame is inverse of src→tgt.
         self.current_pose = np.linalg.inv(T_src2tgt)
         self.trajectory.append(self.current_pose.copy())
         self.is_initialized = True
-
         if self.callback:
             self.callback(self.current_pose, dict(fitness=fit, rmse=rmse))
         return self.current_pose
@@ -263,9 +265,9 @@ class OnlineObjectReconstructor:
                                         depth_trunc=depth_trunc)
         pcd_cam = o3d.geometry.PointCloud.create_from_rgbd_image(rgbd, self.intr)
         pcd_robot = pcd_cam.transform(self.cam2robot)
-
         pose_robot = self.tracker.update(pcd_robot)
-
+        if mask is not None:
+            breakpoint()  # TODO: handle mask in TSDF integration
         # Integrate into TSDF using camera pose expressed in *volume* coords.
         extr_robot = pose_robot @ np.linalg.inv(self.cam2robot)  # camera→volume
         self.volume.integrate(rgbd, self.intr, np.linalg.inv(extr_robot))

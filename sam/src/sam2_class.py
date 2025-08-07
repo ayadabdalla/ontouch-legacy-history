@@ -16,6 +16,7 @@ class SAM2Segmentator:
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
 
         self.video_predictor = None
+        self.last_mask: Optional[np.ndarray] = None
 
         self.current_image = None
         self.current_frame_idx = 0
@@ -55,11 +56,27 @@ class SAM2Segmentator:
         
         self.current_frame_idx += 1
 
-        _,masks = self.video_predictor.track(frame)
-        if masks[0] is None:
+        # _,masks = self.video_predictor.track(frame)
+        # if masks[0] is None:
+        #     return frame.copy()
+
+        # return self._overlay_mask_with_centroid(masks[0], frame)
+    
+        # get raw logits mask
+        _, masks = self.video_predictor.track(frame)
+        mask_logits = masks[0]
+        if mask_logits is None:
+            self.last_mask = None
             return frame.copy()
 
-        return self._overlay_mask_with_centroid(masks[0], frame)
+        # convert to binary numpy mask
+        mask_bin = (torch.sigmoid(mask_logits) > 0.5).to(torch.uint8)
+        mask_np = mask_bin.cpu().numpy().squeeze()
+        self.last_mask = mask_np
+
+        # overlay and return
+        overlay, centroid = self._overlay_mask_with_centroid(masks[0], frame)
+        return overlay, centroid
 
     def _overlay_mask_with_centroid(self, mask: np.ndarray, frame: np.ndarray, alpha: float = 0.5):
         """
@@ -97,3 +114,10 @@ class SAM2Segmentator:
         else:
             cx, cy = 0, 0
         return overlay, (cx, cy)
+    
+    def get_best_mask(self) -> Optional[np.ndarray]:
+        """
+        Return the most recently computed binary mask (H×W uint8 array), or None if
+        no mask has been generated yet.
+        """
+        return self.last_mask

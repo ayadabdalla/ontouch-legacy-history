@@ -1,13 +1,17 @@
 # python dependencies
 import os
+import queue
 import signal
 import sys
+import threading
 import cv2
 import numpy as np
 from omegaconf import OmegaConf
 from scipy.spatial.transform import Rotation as R
 import time
 from typing import List, Optional, Dict, Tuple
+import open3d as o3d
+from tracker.pose_tracker import OnlineObjectReconstructor, make_o3d_intrinsics
 
 # repository dependencies
 from clients.rpc_client import RPCClient
@@ -45,6 +49,8 @@ class RobotInteractiveController:
         sam2_model_cfg: str = "sam2.1_hiera_l.yaml",
         sam2_checkpoint: str = None,
         enable_force_controller: bool = False,
+        enable_pose_tracker: bool = False,
+        gt_mesh_path: str = None,
     ):
         """
         Initialize the robot controller.
@@ -60,6 +66,12 @@ class RobotInteractiveController:
             sam2_model_cfg: SAM2 model configuration file
             sam2_checkpoint: Path to SAM2 checkpoint
         """
+        ####################################################################
+        self.enable_pose_tracker = enable_pose_tracker
+        self.gt_mesh_path = gt_mesh_path
+        self.pose_reconstructor: Optional[OnlineObjectReconstructor] = None
+        ####################################################################
+
         self.cfg = OmegaConf.load(cfg_path) if cfg_path else OmegaConf.create()
         self.robot_url = robot_url
         self.digit_serials = digit_serials
@@ -71,7 +83,10 @@ class RobotInteractiveController:
         self.enable_force_controller = enable_force_controller
         self.sam2_model_cfg = sam2_model_cfg
         self.sam2_checkpoint = sam2_checkpoint
-        self.realsene_D435_cfg = OmegaConf.load("/home/epon04yc/ontouch/calibration/conf/kalibr.yaml")
+        self._force_queue = queue.Queue()
+        self._force_thread = None
+        self._force_running = False
+
         # Initialize components
         self.robot: Optional[RPCClient] = None
         self.digit_sensors: Dict[str, Digit] = {}
@@ -142,8 +157,8 @@ class RobotInteractiveController:
         # Control instructions overlay
         self.instructions = [
             "Controls:",
-            "WASD/QZ - Move X/Y/Z axes",
-            "IJKL/UO - Rotate around axes",
+            "W A S D / Q Z - Move X/Y/Z axes",
+            "I J K L / U O - Rotate around axes",
             "T/R - Open/Close gripper",
             "B/N - Gripper open/close commands",
             "G/H - Enable/Disable guiding mode",
@@ -193,7 +208,7 @@ class RobotInteractiveController:
                 for name, serial in self.cfg.REALSENSE_SERIALS.items():
                     try:
                         rs_camera = RealSenseCamera()
-                        rs_camera.initialize_stream(serial,self.realsene_D435_cfg)
+                        rs_camera.initialize_stream(serial,self.cfg.realsense_cfg)
                         self.realsense_cameras[name] = rs_camera
                         print(
                             f"RealSense camera {name} ({serial}) initialized successfully"
@@ -244,7 +259,7 @@ class RobotInteractiveController:
             from sparsh.scripts.digit_force_estimation import demo
             if self.enable_force_controller:
                 force_controller_parameters = {
-                    "kp_slow": 0.0025,
+                    "kp_slow": 0.005,
                     "kp_fast": 8,
                     "kd": 0.001,
                     "target_normal_max": 1 * (0.062 + 0.0045),
@@ -261,6 +276,35 @@ class RobotInteractiveController:
                     force_controller_parameters,
                     run_model=False,
                 )
+
+            # if self.enable_pose_tracker and self.gt_mesh_path:
+            if self.enable_pose_tracker:
+
+                # Load the full CAD model
+                gt_mesh = o3d.io.read_triangle_mesh(self.gt_mesh_path)
+
+                vertices = np.asarray(gt_mesh.vertices)
+                vertices /= 1000.0
+                gt_mesh.vertices = o3d.utility.Vector3dVector(vertices)
+                gt_mesh.compute_vertex_normals()
+
+                # Build Open3D intrinsics for the active camera
+                cam_int = self.cfg.CAMERA_INTRINSICS[self.active_camera]
+                width, height = self.window_size[self.active_camera]
+                intrinsics = make_o3d_intrinsics(
+                    cam_int["fx"], cam_int["fy"], cam_int["cx"], cam_int["cy"],
+                    width, height
+                )
+                # Get the camera-to-robot transformation
+                cam2robot = self.camera_extrinsics[self.active_camera]
+                # Instantiate the pose tracker
+                self.pose_reconstructor = OnlineObjectReconstructor(
+                    intrinsics, cam2robot, gt_mesh=gt_mesh
+                )
+                # self.pose_reconstructor = OnlineObjectReconstructor(
+                #     intrinsics, cam2robot
+                # )
+                print("Pose tracker initialized successfully")
             
             print("Initialization complete!")
             return True
@@ -370,6 +414,21 @@ class RobotInteractiveController:
         # Display segmentation view
         if self.enable_sam2 and self.show_segmentation and self.sam2_segmentator:
             self._display_segmentation_view()
+            
+        if self.enable_pose_tracker and self.pose_reconstructor \
+        and self.current_color_image is not None \
+        and self.depth_data is not None:
+            # Optionally apply segmentation mask if using SAM2
+            mask = None
+            if self.enable_sam2 and hasattr(self, 'sam2_segmentator'):
+                mask = self.sam2_segmentator.get_best_mask()
+            # Update the pose tracker with the latest RGB-D frame
+            pose_robot = self.pose_reconstructor.update(
+                self.current_color_image, self.depth_data, mask=mask
+            )
+            # Log or overlay the resulting pose
+            print(f"Object pose in robot frame:\n{pose_robot}")
+
 
         # Display individual camera feeds
         self._display_individual_camera_feeds()
@@ -754,6 +813,13 @@ class RobotInteractiveController:
         except Exception as e:
             print(f"Error in mouse callback: {e}")
 
+    def _run_force_model(self):
+        # this runs in the background thread
+        tactile_images = self.force_controller.run_model()
+        # hand the result back
+        self._force_queue.put(tactile_images)
+        self._force_running = False
+
     def _handle_keyboard_input(self, key: int) -> bool:
         """Handle keyboard input for robot control. Returns True to continue, False to quit."""
         try:
@@ -862,11 +928,18 @@ class RobotInteractiveController:
                 return True
             # adjust gripper with force control
             elif key == ord("f"):  # Increase gripper force
-                tactile_images = self.force_controller.run_model()
-                if tactile_images is not None:
-                    # convert to numpy array
-                    tactile_images_np = np.array(tactile_images)
-                    print(tactile_images_np.shape)
+                # spawn thread, mark as running
+                self._force_thread = threading.Thread(
+                    target=self._run_force_model, daemon=True
+                )
+                self._force_running = True
+                self._force_thread.start()
+                print("*** Force model started in background ***")
+                # tactile_images = self.force_controller.run_model()
+                # if tactile_images is not None:
+                #     # convert to numpy array
+                #     tactile_images_np = np.array(tactile_images)
+                #     print(tactile_images_np.shape)
                     # append to recordings np array but not in one slot rather concatenate
                     # self.recordings['digit1_frames'].append(tactile_images) #TODO record from control loop
             elif key == ord("m"):
@@ -1023,7 +1096,7 @@ class RobotInteractiveController:
         """Handle Ctrl+C signal."""
         print("\nCtrl+C detected! Shutting down...")
         self.running = False
-        self.cleanup()
+        # self.cleanup()
         sys.exit(0)
 
     def cleanup(self):
@@ -1042,11 +1115,7 @@ class RobotInteractiveController:
             self.save_recordings()
 
         # Clean up Orbbec pipeline
-        if self.pipeline:
-            try:
-                self.pipeline.stop()
-            except Exception:
-                pass
+        self.orbbec_camera.stop_stream()
 
         # Clean up RealSense cameras
         for rs_camera in self.realsense_cameras.values():
@@ -1082,9 +1151,12 @@ def main():
         window_size={"orbbec":(1920, 1080),"rs_D435":(640, 480),"rs_D405":(640, 480)},  # Set window size for each camera
         enable_realsense=True,  # Enable RealSense cameras
         enable_orbbec=True,  # Enable Orbbec camera
-        enable_sam2=False,  # Enable SAM2 segmentation
+        enable_sam2=True,  # Enable SAM2 segmentation
         sam2_checkpoint="/mnt/dataset_drive/ayad/phantom-touch/models/sam2/checkpoints/sam2.1_hiera_small.pt",  # Path to SAM2 checkpoint
         enable_force_controller=False,  # Enable force estimation controller
+        enable_pose_tracker=True,
+        gt_mesh_path="/home/epon04yc/ontouch/data/Strawberry.stl",
+        # gt_mesh_path=None
     )
     sparsh_cfg = OmegaConf.load("sparsh/config/force_estimation.yaml")
     # Run the controller
