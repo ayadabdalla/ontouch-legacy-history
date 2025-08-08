@@ -465,24 +465,32 @@ class RobotInteractiveController:
             overlay,mask_centroid = self.sam2_segmentators[self.active_camera].update_stream_frame(self.current_color_image, obj_id=1)
             self.mask_centroid = mask_centroid
             # overlay a 3d rgb axis if pose is provided on the 2D image
-            if pose is not None:
-                axis_length = 0.1
-                axis_color = (0, 255, 0)
-                # Apply inverse of cam2robot on the pose
-                cam2robot_inv = np.linalg.inv(self.camera_extrinsics[self.active_camera])
-                pose_in_camera_frame = np.dot(cam2robot_inv, pose)
+            self._overlay_3d_pose_on_image(pose)
+
+        else:
+            overlay = self.current_color_image.copy()
+
+        if overlay is not None:
+            cv2.imshow(self.segmentation_window, overlay)
+
+    def _overlay_3d_pose_on_image(self, pose):
+        if pose is not None:
+            axis_length = 0.1
+            # Apply inverse of cam2robot on the pose
+            cam2robot_inv = np.linalg.inv(self.camera_extrinsics[self.active_camera])
+            pose_in_camera_frame = np.dot(cam2robot_inv, pose)
                 # convert intr to OpenCV format from Open3D
-                intr = self.cfg.CAMERA_INTRINSICS[self.active_camera]
+            intr = self.cfg.CAMERA_INTRINSICS[self.active_camera]
                 # OpenCV intrinsic matrix
-                intr_cv = np.array([
+            intr_cv = np.array([
                     [intr["fx"], 0, intr["cx"]],
                     [0, intr["fy"], intr["cy"]],
                     [0, 0, 1]
                 ], dtype=float)
                 # get rvec from pose_in_camera_frame
-                rvec = R.from_matrix(pose_in_camera_frame[:3, :3]).as_rotvec()
-                tvec = pose_in_camera_frame[:3, 3]
-                overlay = cv2.drawFrameAxes(
+            rvec = R.from_matrix(pose_in_camera_frame[:3, :3]).as_rotvec()
+            tvec = pose_in_camera_frame[:3, 3]
+            overlay = cv2.drawFrameAxes(
                     overlay, 
                     intr_cv, 
                     np.zeros((4, 1)),  # Assuming no distortion
@@ -491,12 +499,6 @@ class RobotInteractiveController:
                     axis_length, 
                     3
                 )
-
-        else:
-            overlay = self.current_color_image.copy()
-
-        if overlay is not None:
-            cv2.imshow(self.segmentation_window, overlay)
 
 
     def _display_individual_camera_feeds(self):
