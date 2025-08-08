@@ -11,7 +11,7 @@ from scipy.spatial.transform import Rotation as R
 import time
 from typing import List, Optional, Dict, Tuple
 import open3d as o3d
-from tracker.pose_tracker import OnlineObjectReconstructor, make_o3d_intrinsics
+from sam.src.sam2_class import SAM2Segmentator
 
 # repository dependencies
 from clients.rpc_client import RPCClient
@@ -20,6 +20,9 @@ from camera.orbbec_camera import OrbbecCamera
 
 # device libraries
 from digit_interface import Digit
+
+from tracker.OnlineObjectReconstructor import OnlineObjectReconstructor
+from tracker.utils import make_o3d_intrinsics
 
 
 class RobotInteractiveController:
@@ -83,6 +86,8 @@ class RobotInteractiveController:
         self.enable_force_controller = enable_force_controller
         self.sam2_model_cfg = sam2_model_cfg
         self.sam2_checkpoint = sam2_checkpoint
+        self.sam2_segmentators: Dict[str, SAM2Segmentator] = {}
+        self.sam2_streaming_started: Dict[str, bool] = {}  # Track streaming state per camera
         self._force_queue = queue.Queue()
         self._force_thread = None
         self._force_running = False
@@ -112,7 +117,7 @@ class RobotInteractiveController:
         # Segmentation state
         self.segmentation_mode: bool = False
         self.show_segmentation: bool = False
-        self.prompt_points: List[Tuple[int, int]] = []  # Points for SAM2 segmentation
+        self.prompt_points: Dict[str, List[Tuple[int, int]]] = {}  # Points for SAM2 segmentation
 
         # Camera images storage
         self.camera_images: Dict[str, np.ndarray] = {}
@@ -166,9 +171,7 @@ class RobotInteractiveController:
             "ESC - Home robot",
             "Mouse click - Move to clicked point",
             "V - Toggle segmentation mode",
-            "C - Clear segmentation points",
             "X - Toggle segmentation overlay",
-            "Right click - Add background point (segmentation)",
             "Press 'e' to quit",
         ]
 
@@ -243,19 +246,37 @@ class RobotInteractiveController:
             print("Initializing display windows...")
             self._initialize_opencv_windows()
 
+            # Initialize SAM2 for all enabled cameras
             if self.enable_sam2:
-                # SAM2 segmentation
                 from sam.src.sam2_class import SAM2Segmentator
-                self.sam2_segmentator = SAM2Segmentator(
-                    model_cfg=self.sam2_model_cfg,
-                    checkpoint_path=self.sam2_checkpoint,
-                )
-            # Print SAM2 status
-            # if self.enable_sam2 and self.sam2_segmentator and self.sam2_segmentator.predictor:
-            if self.enable_sam2 and self.sam2_segmentator:
-                print("SAM2 segmentation initialized successfully")
-            elif self.enable_sam2:
-                print("Warning: SAM2 segmentation requested but not available")
+                cam_list = []
+                if self.enable_orbbec:
+                    cam_list.append('orbbec')
+                if self.enable_realsense:
+                    cam_list.extend(self.realsense_cameras.keys())
+
+                for cam in cam_list:
+                    seg = SAM2Segmentator(model_cfg=self.sam2_model_cfg,
+                                        checkpoint_path=self.sam2_checkpoint)
+                    self.sam2_segmentators[cam] = seg
+                    print(f"SAM2 segmentation initialized for camera: {cam}")
+
+
+            # Initialize pose reconstructor with intrinsics for merged view
+            if self.enable_pose_tracker and self.gt_mesh_path:
+                # build a single OnlineObjectReconstructor for merged integration
+                # Use intrinsics of the first camera as template; actual integration will loop
+                any_cam = list(self.camera_extrinsics.keys())[0]
+                cam_int = self.cfg.CAMERA_INTRINSICS[any_cam]
+                width, height = self.window_size[any_cam]
+                intr = make_o3d_intrinsics(cam_int['fx'], cam_int['fy'], cam_int['cx'], cam_int['cy'], width, height)
+                cam2robot = self.camera_extrinsics[any_cam]
+                gt_mesh = o3d.io.read_triangle_mesh(self.gt_mesh_path)
+                gt_mesh.vertices = o3d.utility.Vector3dVector(np.asarray(gt_mesh.vertices)/1000.0)
+                gt_mesh.compute_vertex_normals()
+                self.pose_reconstructor = OnlineObjectReconstructor(intr, cam2robot, gt_mesh=gt_mesh)
+                print("Pose tracker initialized for merged multi-camera integration")
+
             from sparsh.scripts.digit_force_estimation import demo
             if self.enable_force_controller:
                 force_controller_parameters = {
@@ -412,22 +433,26 @@ class RobotInteractiveController:
             cv2.imshow(self.depth_window, depth_colormap)
 
         # Display segmentation view
-        if self.enable_sam2 and self.show_segmentation and self.sam2_segmentator:
+        if self.enable_sam2 and self.show_segmentation and self.sam2_segmentators[self.active_camera]:
             self._display_segmentation_view()
-            
-        if self.enable_pose_tracker and self.pose_reconstructor \
-        and self.current_color_image is not None \
-        and self.depth_data is not None:
-            # Optionally apply segmentation mask if using SAM2
-            mask = None
-            if self.enable_sam2 and hasattr(self, 'sam2_segmentator'):
-                mask = self.sam2_segmentator.get_best_mask()
-            # Update the pose tracker with the latest RGB-D frame
-            pose_robot = self.pose_reconstructor.update(
-                self.current_color_image, self.depth_data, mask=mask
-            )
-            # Log or overlay the resulting pose
-            print(f"Object pose in robot frame:\n{pose_robot}")
+
+        masks: Dict[str, np.ndarray] = {}
+        if self.enable_sam2 and self.show_segmentation:
+            for cam, color in self.camera_images.items():
+                seg = self.sam2_segmentators.get(cam)
+                if seg and color is not None:
+                    masks[cam] = seg.get_best_mask()
+                        
+
+        if self.enable_pose_tracker and self.pose_reconstructor:
+            # Integrate each camera's RGB-D into the TSDF volume sequentially
+            for cam, color in self.camera_images.items():
+                depth = self.camera_depth_data.get(cam)
+                if color is None or depth is None:
+                    continue
+                mask = masks.get(cam) #TODO: handle mask in TSDF integration
+                # pose = self.pose_reconstructor.update(color, depth, mask)
+                # print(f"Updated pose from {cam}:\n{pose}")
 
 
         # Display individual camera feeds
@@ -442,12 +467,12 @@ class RobotInteractiveController:
 
     def _display_segmentation_view(self):
         """Display streaming segmentation overlay in separate window."""
-        if not self.sam2_segmentator or self.current_color_image is None:
+        if not self.sam2_segmentators[self.active_camera] or self.current_color_image is None:
             return
 
         # Only display overlay if streaming is active
-        if hasattr(self, "sam2_streaming_started") and self.sam2_streaming_started:
-            overlay,mask_centroid = self.sam2_segmentator.update_stream_frame(self.current_color_image, obj_id=1)
+        if hasattr(self, "sam2_streaming_started") and self.sam2_streaming_started.get(self.active_camera,False):
+            overlay,mask_centroid = self.sam2_segmentators[self.active_camera].update_stream_frame(self.current_color_image, obj_id=1)
             self.mask_centroid = mask_centroid
         else:
             overlay = self.current_color_image.copy()
@@ -694,42 +719,23 @@ class RobotInteractiveController:
 
     def _mouse_callback(self, event, x, y, flags, param):
         """Handle mouse clicks for point-and-click movement and segmentation."""
-        if self.segmentation_mode and self.enable_sam2 and self.sam2_segmentator:
+        if self.segmentation_mode and self.enable_sam2 and len(self.sam2_segmentators) > 0:
             if event == cv2.EVENT_LBUTTONDOWN:
                 print(f"Added foreground point at ({x}, {y})")
-                self.prompt_points.append((x, y))
+                if self.active_camera not in self.prompt_points.keys():
+                    self.prompt_points[self.active_camera] = []
+                self.prompt_points[self.active_camera].append((x, y))
                 # If not already started, begin streaming segmentation
-                if not hasattr(self, "sam2_streaming_started") or not self.sam2_streaming_started:
-                    self.sam2_segmentator.start_streaming_prompt(
+                if not hasattr(self, "sam2_streaming_started") or not self.sam2_streaming_started.get(self.active_camera, False):
+                    self.sam2_segmentators[self.active_camera].start_streaming_prompt(
                         frame=self.current_color_image,  # This must be set in your main loop
-                        points=self.prompt_points,
+                        points=self.prompt_points[self.active_camera],
                         labels=[1],
                         obj_id=1
                     )
-                    self.sam2_streaming_started = True
+                    self.sam2_streaming_started[self.active_camera] = True
                     print("Started SAM2 streaming segmentation.")
                 return
-            #     else:
-            #         # Inject new point prompt mid-stream (optional feature)
-            #         self.sam2_segmentator.video_predictor.add_new_prompt(
-            #             frame_idx=self.sam2_segmentator.current_frame_idx - 1,
-            #             obj_id=1,
-            #             points=self.prompt_points,
-            #             labels=[1]
-            #         )
-            #         print("Added new foreground prompt during streaming.")
-
-            # elif event == cv2.EVENT_RBUTTONDOWN:
-            #     print(f"Added background point at ({x}, {y})")
-            #     if hasattr(self, "sam2_streaming_started") and self.sam2_streaming_started:
-            #         self.sam2_segmentator.video_predictor.add_new_prompt(
-            #             frame_idx=self.sam2_segmentator.current_frame_idx - 1,
-            #             obj_id=1,
-            #             points=[(x, y)],
-            #             labels=[0]
-            #         )
-            #         print("Added background prompt during streaming.")
-
             
         # Original mouse functionality for point-and-click movement
         if event != cv2.EVENT_LBUTTONDOWN:
@@ -860,11 +866,6 @@ class RobotInteractiveController:
                     self.segmentation_mode = not self.segmentation_mode
                     print(f"Segmentation mode {'enabled' if self.segmentation_mode else 'disabled'}")
                     return True
-                elif key == ord("c"):  # Clear segmentation points
-                    if self.sam2_segmentator:
-                        self.sam2_segmentator.clear_points() #TODO:: legacy, replace or remove
-                        print("Cleared all segmentation points")
-                    return True
                 elif key == ord("x"):  # Toggle segmentation overlay
                     self.show_segmentation = not self.show_segmentation
                     print(f"Segmentation overlay {'shown' if self.show_segmentation else 'hidden'}")
@@ -935,13 +936,6 @@ class RobotInteractiveController:
                 self._force_running = True
                 self._force_thread.start()
                 print("*** Force model started in background ***")
-                # tactile_images = self.force_controller.run_model()
-                # if tactile_images is not None:
-                #     # convert to numpy array
-                #     tactile_images_np = np.array(tactile_images)
-                #     print(tactile_images_np.shape)
-                    # append to recordings np array but not in one slot rather concatenate
-                    # self.recordings['digit1_frames'].append(tactile_images) #TODO record from control loop
             elif key == ord("m"):
                 # go to mask centroid
                 if self.mask_centroid is None:
@@ -1149,7 +1143,7 @@ def main():
         digit_serials=("D20866","D20955"),
         enable_recording=False,  # Set to True to enable recording
         window_size={"orbbec":(1920, 1080),"rs_D435":(640, 480),"rs_D405":(640, 480)},  # Set window size for each camera
-        enable_realsense=True,  # Enable RealSense cameras
+        enable_realsense=True,  # Enable RealSense camerasg
         enable_orbbec=True,  # Enable Orbbec camera
         enable_sam2=True,  # Enable SAM2 segmentation
         sam2_checkpoint="/mnt/dataset_drive/ayad/phantom-touch/models/sam2/checkpoints/sam2.1_hiera_small.pt",  # Path to SAM2 checkpoint

@@ -1,0 +1,45 @@
+from __future__ import annotations
+import numpy as np
+import open3d as o3d
+from tracker.OnlinePoseTracker import OnlinePoseTracker
+from typing import Any
+###############################################################################
+#                  Static‑target pose tracker (new)                           #
+###############################################################################
+
+class StaticTargetPoseTracker(OnlinePoseTracker):
+    """Register each frame against a *fixed* reference mesh/point cloud.
+
+    The returned pose is **target‑to‑robot** (i.e. the transform that places the
+    ground‑truth mesh into the robot frame).
+    """
+
+    def __init__(
+        self,
+        target: o3d.geometry.TriangleMesh | o3d.geometry.PointCloud,
+        *,
+        sample_points: int = 5000,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(**kwargs)
+        if isinstance(target, o3d.geometry.TriangleMesh):
+            target = target.sample_points_uniformly(sample_points)
+        self.target_pcd_raw = target
+        self.target_pcd = self._preprocess(self.target_pcd_raw)
+
+    # ------------------------------------------------------------------
+    def update(self, pcd_robot: o3d.geometry.PointCloud) -> np.ndarray:
+        src = self._preprocess(pcd_robot)
+
+        # Use previous pose inverse as a good init (object hardly teleports).
+        # trans_init = np.linalg.inv(self.current_pose) if self.is_initialized else np.eye(4)
+        trans_init = np.eye(4)
+        
+        T_src2tgt, fit, rmse = self._register_pair(src, self.target_pcd, trans_init)
+        # Pose of *target* in robot frame is inverse of src→tgt.
+        self.current_pose = np.linalg.inv(T_src2tgt)
+        self.trajectory.append(self.current_pose.copy())
+        self.is_initialized = True
+        if self.callback:
+            self.callback(self.current_pose, dict(fitness=fit, rmse=rmse))
+        return self.current_pose
