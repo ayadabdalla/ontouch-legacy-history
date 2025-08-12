@@ -22,6 +22,7 @@ from camera.orbbec_camera import OrbbecCamera
 from digit_interface import Digit
 
 from tracker.OnlineObjectReconstructor import OnlineObjectReconstructor
+from tracker.Onlineo3d_viewer import ContinuousO3DViewer
 from tracker.utils import make_o3d_intrinsics
 
 
@@ -123,7 +124,7 @@ class RobotInteractiveController:
         self.camera_depth_data: Dict[str, np.ndarray] = {}
         self.camera_depth_data_scale: Dict[str, float] = {}
 
-        # OpenCV window names
+        # Visualization windows
         self.main_window = "Robot Interactive Controller"
         self.depth_window = "Depth View"
         self.segmentation_window = "Segmentation View"
@@ -189,10 +190,8 @@ class RobotInteractiveController:
             print("Connecting to robot...")
             self.robot = RPCClient(self.robot_url)
 
-            # Load camera extrinsics
+            # Initialize cameras
             self._load_camera_extrinsics()
-
-            # Initialize Orbbec camera pipeline
             if self.enable_orbbec:
                 print("Setting up Orbbec camera pipeline...")
                 for i in range(20):
@@ -203,8 +202,6 @@ class RobotInteractiveController:
                     except Exception as e:
                         print(f"Error setting up Orbbec camera pipeline: {e}")
                         continue
-
-            # Initialize RealSense cameras
             if self.enable_realsense:
                 print("Initializing RealSense cameras...")
                 for name, serial in self.cfg.REALSENSE_SERIALS.items():
@@ -241,11 +238,12 @@ class RobotInteractiveController:
                 except Exception as e:
                     print(f"Warning: Failed to initialize digit sensor {serial}: {e}")
 
-            # Initialize OpenCV windows
+            # Initialize visualization windows
             print("Initializing display windows...")
             self._initialize_opencv_windows()
+            self.viewer = ContinuousO3DViewer()
 
-            # Initialize SAM2 for all enabled cameras
+            # Initialize models and algorithms
             if self.enable_sam2:
                 from sam.src.sam2_class import SAM2Segmentator
                 cam_list = []
@@ -260,8 +258,7 @@ class RobotInteractiveController:
                     self.sam2_segmentators[cam] = seg
                     print(f"SAM2 segmentation initialized for camera: {cam}")
 
-            # Initialize sparsh-based force controller
-            from sparsh.scripts.digit_force_estimation import demo
+            from sparsh.scripts.digit_force_estimation import demo  # Initialize sparsh-based force controller
             if self.enable_force_controller:
                 force_controller_parameters = {
                     "kp_slow": 0.005,
@@ -282,12 +279,13 @@ class RobotInteractiveController:
                     run_model=False,
                 )
 
-            if self.enable_pose_tracker:
+            if self.enable_pose_tracker: # Initialize 3D object pose tracker
+
                 # Load the full CAD model
                 gt_mesh = o3d.io.read_triangle_mesh(self.gt_mesh_path)
-
                 vertices = np.asarray(gt_mesh.vertices)
-                vertices /= 1000.0
+                vertices /= 1000.0  # Convert from mm to meters
+                vertices *= 0.2     # Scale down to 20% of original size
                 gt_mesh.vertices = o3d.utility.Vector3dVector(vertices)
                 gt_mesh.compute_vertex_normals()
 
@@ -302,7 +300,7 @@ class RobotInteractiveController:
                 cam2robot = self.camera_extrinsics[self.active_camera]
                 # Instantiate the pose tracker
                 self.pose_reconstructor = OnlineObjectReconstructor(
-                    intrinsics, cam2robot, gt_mesh=gt_mesh
+                    intrinsics, cam2robot, gt_mesh=gt_mesh, viewer=self.viewer,
                 )
                 print("Pose tracker initialized successfully")
             
@@ -465,7 +463,7 @@ class RobotInteractiveController:
             overlay,mask_centroid = self.sam2_segmentators[self.active_camera].update_stream_frame(self.current_color_image, obj_id=1)
             self.mask_centroid = mask_centroid
             # overlay a 3d rgb axis if pose is provided on the 2D image
-            self._overlay_3d_pose_on_image(pose)
+            overlay = self._overlay_3d_pose_on_image(pose,overlay)
 
         else:
             overlay = self.current_color_image.copy()
@@ -473,7 +471,7 @@ class RobotInteractiveController:
         if overlay is not None:
             cv2.imshow(self.segmentation_window, overlay)
 
-    def _overlay_3d_pose_on_image(self, pose):
+    def _overlay_3d_pose_on_image(self, pose,overlay):
         if pose is not None:
             axis_length = 0.1
             # Apply inverse of cam2robot on the pose
@@ -499,6 +497,7 @@ class RobotInteractiveController:
                     axis_length, 
                     3
                 )
+        return overlay
 
 
     def _display_individual_camera_feeds(self):
@@ -1169,7 +1168,7 @@ def main():
         sam2_checkpoint="/mnt/dataset_drive/ayad/phantom-touch/models/sam2/checkpoints/sam2.1_hiera_small.pt",  # Path to SAM2 checkpoint
         enable_force_controller=False,  # Enable force estimation controller
         enable_pose_tracker=True,
-        gt_mesh_path="/home/epon04yc/ontouch/data/Strawberry.stl",
+        gt_mesh_path="/home/epon04yc/ontouch/data/Pinapple_top.stl",
         # gt_mesh_path=None
     )
     sparsh_cfg = OmegaConf.load("sparsh/config/force_estimation.yaml")

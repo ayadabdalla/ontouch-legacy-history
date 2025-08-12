@@ -76,7 +76,7 @@ class OrbbecCamera(CameraInterface):
     ) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
         """Return (BGR, float32 depth) with scale and range filtering applied."""
         if not hasattr(self, 'pipeline') or self.pipeline is None:
-            return None, None
+            return None, None, None
 
         frames  = self.pipeline.wait_for_frames(timeout_ms)
         if frames.get_color_frame() is None or frames.get_depth_frame() is None:

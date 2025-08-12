@@ -1,6 +1,8 @@
+import time
 import open3d as o3d
 from typing import Any, Optional
 import numpy as np
+from tracker.Onlineo3d_viewer import ContinuousO3DViewer
 from tracker.utils import depth_color_mask_to_rgbd
 from tracker.OnlinePoseTracker import OnlinePoseTracker
 from tracker.StaticTargetPoseTracker import StaticTargetPoseTracker
@@ -18,12 +20,13 @@ class OnlineObjectReconstructor:
         voxel_length: float = 0.004,
         sdf_trunc: float = 0.02,
         pose_tracker_kwargs: Optional[dict[str, Any]] = None,
+        viewer: Optional[ContinuousO3DViewer] = None,
     ) -> None:
         if cam2robot.shape != (4, 4):
             raise ValueError("cam2robot must be 4×4")
         self.intr = intrinsics
         self.cam2robot = cam2robot
-
+        self.viewer = viewer
         kw = pose_tracker_kwargs or {}
         if gt_mesh is not None:
             self.tracker: OnlinePoseTracker = StaticTargetPoseTracker(gt_mesh, **kw)
@@ -54,8 +57,19 @@ class OnlineObjectReconstructor:
         pcd_cam = o3d.geometry.PointCloud.create_from_rgbd_image(rgbd, self.intr)
         pcd_robot = pcd_cam.transform(self.cam2robot)
         pose_robot = self.tracker.update(pcd_robot)
-        # if mask is not None:
-        #     breakpoint()  # TODO: handle mask in TSDF integration
+
+        if self.viewer is not None:
+            # object point cloud observation visualization
+            if not self.viewer._ref_geom:
+                # Initialize reference geometry if not already done
+                self.viewer.init_reference(self.tracker.target_pcd_raw)
+            # Initialize observation geometry if not already done
+            if not self.viewer._obs_geom and hasattr(self.viewer, '_obs_geom'):
+                self.viewer.init_observation(pcd_robot)
+
+        self.viewer.update_reference(pose_robot) if self.viewer else None
+        self.viewer.update_observation(pcd_robot) if self.viewer else None
+        
         # Integrate into TSDF using camera pose expressed in *volume* coords.
         extr_robot = pose_robot @ np.linalg.inv(self.cam2robot)  # camera→volume
         self.volume.integrate(rgbd, self.intr, np.linalg.inv(extr_robot))

@@ -18,15 +18,20 @@ class StaticTargetPoseTracker(OnlinePoseTracker):
         self,
         target: o3d.geometry.TriangleMesh | o3d.geometry.PointCloud,
         *,
-        sample_points: int = 5000,
+        sample_points: int = 800000,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
         if isinstance(target, o3d.geometry.TriangleMesh):
             target = target.sample_points_uniformly(sample_points)
         self.target_pcd_raw = target
-        self.target_pcd = self._preprocess(self.target_pcd_raw)
-
+        # self.target_pcd = self._preprocess(self.target_pcd_raw)
+        self.target_pcd = self.target_pcd_raw
+        self.target_pcd.estimate_normals(
+            search_param=o3d.geometry.KDTreeSearchParamHybrid(
+                radius=self.voxel_size * 2.0, max_nn=30
+            )
+        )
     # ------------------------------------------------------------------
     def update(self, pcd_robot: o3d.geometry.PointCloud) -> np.ndarray:
         src = self._preprocess(pcd_robot)
