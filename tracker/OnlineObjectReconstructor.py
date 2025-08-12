@@ -66,9 +66,9 @@ class OnlineObjectReconstructor:
             # Initialize observation geometry if not already done
             if not self.viewer._obs_geom and hasattr(self.viewer, '_obs_geom'):
                 self.viewer.init_observation(pcd_robot)
-
-        self.viewer.update_reference(pose_robot) if self.viewer else None
-        self.viewer.update_observation(pcd_robot) if self.viewer else None
+        if self.viewer:
+            self.viewer.update_reference(pose_robot) if self.viewer else None
+            self.viewer.update_observation(pcd_robot) if self.viewer else None
         
         # Integrate into TSDF using camera pose expressed in *volume* coords.
         extr_robot = pose_robot @ np.linalg.inv(self.cam2robot)  # camera→volume

@@ -6,6 +6,8 @@ class ContinuousO3DViewer:
     def __init__(self, window_name="OnlineObjectReconstructor"):
         self.vis = o3d.visualization.Visualizer()
         self.vis.create_window(window_name=window_name, visible=True)
+        self.vis.poll_events()
+        self.vis.update_renderer()
 
         self._ref_geom = None
         self._obs_geom = None

@@ -30,6 +30,7 @@ class OnlinePoseTracker:
         self.downsample = downsample
         self.icp_method = o3d.pipelines.registration.TransformationEstimationPointToPoint()
         self.callback = callback
+        self.index = 0
 
         self.current_pose = np.eye(4)
         self.trajectory: List[np.ndarray] = [np.eye(4)]
@@ -65,8 +66,9 @@ class OnlinePoseTracker:
         target_center = target.get_center()
         source = source.translate(-source_center)
         target = target.translate(-target.get_center())
-        pcd_robot_path = "pcd_robot.pcd"
-        pcd_target_path = "pcd_target.pcd"
+        # make sure tracker
+        pcd_robot_path = f"tracker/data/pcd_robot{self.index}.pcd"
+        pcd_target_path = f"tracker/data/pcd_target{self.index}.pcd"
         o3d.io.write_point_cloud(pcd_robot_path, source)
         o3d.io.write_point_cloud(pcd_target_path, target)
         reg = o3d.pipelines.registration.registration_icp(
@@ -80,6 +82,7 @@ class OnlinePoseTracker:
         transformation = reg.transformation.copy()
         transformation[:3, 3] += target_center
         transformation[:3, 3] -= transformation[:3, :3] @ source_center
+        self.index += 1
         return transformation, reg.fitness, reg.inlier_rmse
 
 

@@ -54,6 +54,7 @@ class RobotInteractiveController:
         sam2_checkpoint: str = None,
         enable_force_controller: bool = False,
         enable_pose_tracker: bool = False,
+        enable_online_reconstruction: bool = True,
         gt_mesh_path: str = None,
     ):
         """
@@ -78,6 +79,7 @@ class RobotInteractiveController:
         self.enable_orbbec = enable_orbbec
         self.enable_sam2 = enable_sam2
         self.enable_force_controller = enable_force_controller
+        self.enable_online_reconstruction = enable_online_reconstruction
 
         # devices configurations
         self.robot_url = robot_url
@@ -241,7 +243,8 @@ class RobotInteractiveController:
             # Initialize visualization windows
             print("Initializing display windows...")
             self._initialize_opencv_windows()
-            self.viewer = ContinuousO3DViewer()
+            if self.enable_online_reconstruction:
+                self.viewer = ContinuousO3DViewer()
 
             # Initialize models and algorithms
             if self.enable_sam2:
@@ -1160,16 +1163,16 @@ def main():
         cfg_path = "/home/epon04yc/ontouch/collection/config/interactive_controller_cfg.yaml",# TODO: remove hardcode
         robot_url="http://172.29.4.15:8079/RPC2",
         digit_serials=("D20866","D20955"),
-        enable_recording=False,  # Set to True to enable recording
-        window_size={"orbbec":(1920, 1080),"rs_D435":(640, 480),"rs_D405":(640, 480)},  # Set window size for each camera
         enable_realsense=True,  # Enable RealSense camerasg
         enable_orbbec=True,  # Enable Orbbec camera
+        enable_online_reconstruction=True,  # Enable online reconstruction
         enable_sam2=True,  # Enable SAM2 segmentation
-        sam2_checkpoint="/mnt/dataset_drive/ayad/phantom-touch/models/sam2/checkpoints/sam2.1_hiera_small.pt",  # Path to SAM2 checkpoint
         enable_force_controller=False,  # Enable force estimation controller
         enable_pose_tracker=True,
+        enable_recording=False,  # Set to True to enable recording
+        sam2_checkpoint="/mnt/dataset_drive/ayad/phantom-touch/models/sam2/checkpoints/sam2.1_hiera_small.pt",  # Path to SAM2 checkpoint
         gt_mesh_path="/home/epon04yc/ontouch/data/Pinapple_top.stl",
-        # gt_mesh_path=None
+        window_size={"orbbec":(1920, 1080),"rs_D435":(640, 480),"rs_D405":(640, 480)},  # Set window size for each camera
     )
     sparsh_cfg = OmegaConf.load("sparsh/config/force_estimation.yaml")
     # Run the controller
