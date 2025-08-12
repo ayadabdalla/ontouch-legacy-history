@@ -7,8 +7,8 @@ import os
 from omegaconf import OmegaConf
 from clients.rpc_client import RPCClient
 import logging
-from camera.camera import RealSenseCamera
-from camera.camera import OrbbecCamera
+from camera.realsense_camera import RealSenseCamera
+from camera.orbbec_camera import OrbbecCamera
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
