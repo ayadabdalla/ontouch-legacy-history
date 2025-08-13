@@ -125,6 +125,7 @@ class RealSenseCamera(CameraInterface):
             align = rs.align(rs.stream.color)
             aligned_frames = align.process(frames)
             depth_frame = aligned_frames.get_depth_frame()
+            depth_scale = depth_frame.get_units()
             color_frame = aligned_frames.get_color_frame()
             
             if not depth_frame or not color_frame:
@@ -133,8 +134,9 @@ class RealSenseCamera(CameraInterface):
             color_data = np.asanyarray(color_frame.get_data())
             # convert to RGB format
             color_data = color_data[:, :, [2, 1, 0]]  # Convert BGR to RGB
-            depth_data = np.asanyarray(depth_frame.get_data())
-            depth_scale = depth_frame.get_units()
+            hole_filling = rs.hole_filling_filter()
+            depth_filled = hole_filling.process(depth_frame)
+            depth_data = np.asanyarray(depth_filled.get_data())
             
             return color_data, depth_data, depth_scale
             

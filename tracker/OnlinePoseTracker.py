@@ -40,10 +40,6 @@ class OnlinePoseTracker:
     # ------------------------------------------------------------------
     def _preprocess(self, pcd: o3d.geometry.PointCloud) -> o3d.geometry.PointCloud:
         pcd_proc = pcd.voxel_down_sample(self.voxel_size) if self.downsample else pcd
-        # remove radius outliers
-        pcd_proc, _ = pcd_proc.remove_radius_outlier(
-            nb_points=20, radius=self.voxel_size * 2.0
-        )
         pcd_proc.estimate_normals(
             search_param=o3d.geometry.KDTreeSearchParamHybrid(
                 radius=self.voxel_size * 2.0, max_nn=30
@@ -83,27 +79,12 @@ class OnlinePoseTracker:
         transformation[:3, 3] += target_center
         transformation[:3, 3] -= transformation[:3, :3] @ source_center
         self.index += 1
-        return transformation, reg.fitness, reg.inlier_rmse
+        return transformation, reg.fitness, reg.inlier_rmse, source, target
 
 
     # ------------------------------------------------------------------
     def update(self, pcd_robot: o3d.geometry.PointCloud) -> np.ndarray:  # returns pose_robot
-        start = time.time()
-        src = self._preprocess(pcd_robot)
-
-        if not self.is_initialized:
-            self.previous_pcd = src
-            self.is_initialized = True
-            return self.current_pose
-
-        T_src2tgt, fit, rmse = self._register_pair(src, self.previous_pcd)
-        self.current_pose = self.current_pose @ T_src2tgt  # compose relative
-        self.trajectory.append(self.current_pose.copy())
-        self.previous_pcd = src
-
-        if self.callback:
-            self.callback(self.current_pose, dict(fitness=fit, rmse=rmse))
-        return self.current_pose
+        pass
 
     # ------------------------------------------------------------------
     def reset(self) -> None:

@@ -56,19 +56,19 @@ class OnlineObjectReconstructor:
             return np.eye(4)  # No valid data to process
         pcd_cam = o3d.geometry.PointCloud.create_from_rgbd_image(rgbd, self.intr)
         pcd_robot = pcd_cam.transform(self.cam2robot)
-        pose_robot = self.tracker.update(pcd_robot)
+        pose_robot, source, target = self.tracker.update(pcd_robot)
 
         if self.viewer is not None:
             # object point cloud observation visualization
             if not self.viewer._ref_geom:
                 # Initialize reference geometry if not already done
-                self.viewer.init_reference(self.tracker.target_pcd_raw)
+                self.viewer.init_reference(target)
             # Initialize observation geometry if not already done
             if not self.viewer._obs_geom and hasattr(self.viewer, '_obs_geom'):
-                self.viewer.init_observation(pcd_robot)
+                self.viewer.init_observation(source)
         if self.viewer:
             self.viewer.update_reference(pose_robot) if self.viewer else None
-            self.viewer.update_observation(pcd_robot) if self.viewer else None
+            self.viewer.update_observation(source) if self.viewer else None
         
         # Integrate into TSDF using camera pose expressed in *volume* coords.
         extr_robot = pose_robot @ np.linalg.inv(self.cam2robot)  # camera→volume

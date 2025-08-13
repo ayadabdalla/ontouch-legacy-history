@@ -43,7 +43,9 @@ class ContinuousO3DViewer:
         """
         # Update transformed reference without accumulating transforms
         ref_tmp = copy.deepcopy(self._ref_pcd_orig)
-        ref_tmp.transform(pose_robot)
+        transform = pose_robot.copy()
+        transform[:3, 3] = 0 # reference and observations are centered at origin
+        ref_tmp.transform(transform)
         self._ref_geom.points = ref_tmp.points
         if ref_tmp.has_colors():
             self._ref_geom.colors = ref_tmp.colors

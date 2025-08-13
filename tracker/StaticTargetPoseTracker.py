@@ -40,11 +40,11 @@ class StaticTargetPoseTracker(OnlinePoseTracker):
         # trans_init = np.linalg.inv(self.current_pose) if self.is_initialized else np.eye(4)
         trans_init = np.eye(4)
         
-        T_src2tgt, fit, rmse = self._register_pair(src, self.target_pcd, trans_init)
+        T_src2tgt, fit, rmse, source, target = self._register_pair(src, self.target_pcd, trans_init)
         # Pose of *target* in robot frame is inverse of src→tgt.
         self.current_pose = np.linalg.inv(T_src2tgt)
         self.trajectory.append(self.current_pose.copy())
         self.is_initialized = True
         if self.callback:
             self.callback(self.current_pose, dict(fitness=fit, rmse=rmse))
-        return self.current_pose
+        return self.current_pose, source, target
