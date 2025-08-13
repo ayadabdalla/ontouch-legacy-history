@@ -4,8 +4,7 @@ from typing import Any, Optional
 import numpy as np
 from tracker.Onlineo3d_viewer import ContinuousO3DViewer
 from tracker.utils import depth_color_mask_to_rgbd
-from tracker.OnlinePoseTracker import OnlinePoseTracker
-from tracker.StaticTargetPoseTracker import StaticTargetPoseTracker
+from tracker.OnlinePoseTracker import OnlinePoseTracker, StaticTargetPoseTracker
 ###############################################################################
 #            High‑level RGB‑D → pose / mesh reconstructor                     #
 ###############################################################################

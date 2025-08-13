@@ -245,6 +245,8 @@ class RobotInteractiveController:
             self._initialize_opencv_windows()
             if self.enable_online_reconstruction:
                 self.viewer = ContinuousO3DViewer()
+            else:
+                self.viewer = None
 
             # Initialize models and algorithms
             if self.enable_sam2:
@@ -288,7 +290,7 @@ class RobotInteractiveController:
                 gt_mesh = o3d.io.read_triangle_mesh(self.gt_mesh_path)
                 vertices = np.asarray(gt_mesh.vertices)
                 vertices /= 1000.0  # Convert from mm to meters
-                vertices *= 0.2     # Scale down to 20% of original size
+                # vertices *= 0.2     # Scale down to 20% of original size
                 gt_mesh.vertices = o3d.utility.Vector3dVector(vertices)
                 gt_mesh.compute_vertex_normals()
 
@@ -1165,13 +1167,13 @@ def main():
         digit_serials=("D20866","D20955"),
         enable_realsense=True,  # Enable RealSense camerasg
         enable_orbbec=True,  # Enable Orbbec camera
-        enable_online_reconstruction=True,  # Enable online reconstruction
+        enable_online_reconstruction=False,  # Enable online reconstruction
         enable_sam2=True,  # Enable SAM2 segmentation
         enable_force_controller=False,  # Enable force estimation controller
         enable_pose_tracker=True,
         enable_recording=False,  # Set to True to enable recording
         sam2_checkpoint="/mnt/dataset_drive/ayad/phantom-touch/models/sam2/checkpoints/sam2.1_hiera_small.pt",  # Path to SAM2 checkpoint
-        gt_mesh_path="/home/epon04yc/ontouch/data/Pinapple_top.stl",
+        gt_mesh_path="/home/epon04yc/ontouch/data/Print_Leader_SO_ARM100_08k_UP_Prusa_SO_ARM100_08k_2.stl",
         window_size={"orbbec":(1920, 1080),"rs_D435":(640, 480),"rs_D405":(640, 480)},  # Set window size for each camera
     )
     sparsh_cfg = OmegaConf.load("sparsh/config/force_estimation.yaml")
