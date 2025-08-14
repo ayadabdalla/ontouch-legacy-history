@@ -79,6 +79,8 @@ class OrbbecCamera(CameraInterface):
             return None, None, None
 
         frames  = self.pipeline.wait_for_frames(timeout_ms)
+        if frames is None:
+            return None, None, None
         if frames.get_color_frame() is None or frames.get_depth_frame() is None:
             return None, None, None
  

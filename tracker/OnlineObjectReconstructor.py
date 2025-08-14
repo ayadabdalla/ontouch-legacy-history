@@ -16,8 +16,6 @@ class OnlineObjectReconstructor:
         cam2robot: np.ndarray,
         *,
         gt_mesh: o3d.geometry.TriangleMesh | o3d.geometry.PointCloud | None = None,
-        voxel_length: float = 0.004,
-        sdf_trunc: float = 0.02,
         pose_tracker_kwargs: Optional[dict[str, Any]] = None,
         viewer: Optional[ContinuousO3DViewer] = None,
     ) -> None:
@@ -31,12 +29,6 @@ class OnlineObjectReconstructor:
             self.tracker: OnlinePoseTracker = StaticTargetPoseTracker(gt_mesh, **kw)
         else:
             self.tracker = OnlinePoseTracker(**kw)
-
-        self.volume = o3d.pipelines.integration.ScalableTSDFVolume(
-            voxel_length=voxel_length,
-            sdf_trunc=sdf_trunc,
-            color_type=o3d.pipelines.integration.TSDFVolumeColorType.RGB8,
-        )
 
     # ------------------------------------------------------------------
     def update(
@@ -69,16 +61,9 @@ class OnlineObjectReconstructor:
             self.viewer.update_reference(pose_robot) if self.viewer else None
             self.viewer.update_observation(source) if self.viewer else None
         
-        # Integrate into TSDF using camera pose expressed in *volume* coords.
-        extr_robot = pose_robot @ np.linalg.inv(self.cam2robot)  # camera→volume
-        self.volume.integrate(rgbd, self.intr, np.linalg.inv(extr_robot))
         return pose_robot
 
     # -------------------- helpers --------------------
-    def get_mesh(self) -> o3d.geometry.TriangleMesh:
-        mesh = self.volume.extract_triangle_mesh(weight_threshold=4)
-        mesh.compute_vertex_normals()
-        return mesh
 
     def get_pose(self) -> np.ndarray:
         return self.tracker.current_pose.copy()
@@ -88,4 +73,3 @@ class OnlineObjectReconstructor:
 
     def reset(self):
         self.tracker.reset()
-        self.volume.reset()

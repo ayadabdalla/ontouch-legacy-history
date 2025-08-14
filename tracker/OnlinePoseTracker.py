@@ -19,7 +19,7 @@ class OnlinePoseTracker:
         downsample: bool = True,
         icp_method: (
             o3d.pipelines.registration.TransformationEstimation | None
-        ) = o3d.pipelines.registration.TransformationEstimationPointToPoint(),
+        ) = o3d.pipelines.registration.TransformationEstimationPointToPlane(),
         callback: Optional[Callable[[np.ndarray, Dict[str, Any]], None]] = None,
     ) -> None:
         self.voxel_size = voxel_size
