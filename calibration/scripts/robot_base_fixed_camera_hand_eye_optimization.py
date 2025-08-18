@@ -11,7 +11,7 @@ from utils.transformations import (
 # script configurations
 repository_directory = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 print(f"Repository directory: {repository_directory}")
-camera_name = "realsense_D405_Side"
+camera_name = "realsense_D435" # TODO: get from config file
 
 Ts_marker_board_in_camera = []
 Ts_tcp_in_robot = []

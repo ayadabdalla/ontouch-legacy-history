@@ -1,6 +1,11 @@
 from __future__ import annotations
 import numpy as np
 import open3d as o3d
+import logging
+
+# Configure logger
+logger = logging.getLogger(__name__)
+logging.basicConfig(level=logging.WARNING)
 
 ###############################################################################
 #                           Helper utilities                                 #
@@ -33,6 +38,7 @@ def depth_color_mask_to_rgbd(
         depth = np.where(mask, depth, 0)
         color = np.where(mask[..., None], color, 0)
     else:
+        logger.warning("No mask provided, will not 3D reconstruct.")
         return None
     depth_o3d = (
         o3d.geometry.Image(depth.astype(np.uint16))

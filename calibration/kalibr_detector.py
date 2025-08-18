@@ -385,7 +385,6 @@ class DataManager:
     
     def __init__(self, args):
         self.args = args
-        self.args.data_directory = "data/realsense_D405_Side/"
         os.makedirs(self.args.data_directory, exist_ok=True)
     
     def save_transformation_matrix(self, transformation_matrix, timestamp):
@@ -395,7 +394,7 @@ class DataManager:
     
     def save_robot_pose(self, pose, timestamp):
         """Save robot pose to file"""
-        np.save(f"{self.data_directory}/pose_{int(timestamp)}.npy", pose, allow_pickle=True)
+        np.save(f"{self.args.data_directory}/pose_{int(timestamp)}.npy", pose, allow_pickle=True)
     
     def save_detection_result(self, image, frame_index):
         """Save detection result image"""
@@ -442,7 +441,7 @@ class KalibrCalibrationSystem:
 
         # Construct camera matrix from fx, fy, cx and cy
         # Initialize camera stream
-        self.camera.initialize_stream("218622278131",cfg=self.args, expose=False)
+        self.camera.initialize_stream(self.args.serial,cfg=self.args, expose=False)
         intrinsic_matrix = self.camera.get_intrinsics()
         self.camera_matrix = np.array(
             [[intrinsic_matrix['fx'], 0, intrinsic_matrix['ppx']], 
@@ -463,7 +462,7 @@ class KalibrCalibrationSystem:
         )
         
         # Initialize robot interface
-        robot_url = "http://172.29.4.15:8080/RPC2"
+        robot_url = "http://172.29.4.15:8079/RPC2" #TODO:: add url to config
         self.robot_interface = RobotInterface(robot_url)
         
         # Initialize data manager
@@ -572,7 +571,9 @@ class KalibrCalibrationSystem:
 
 def main():
     """Main entry point"""
-    calibration_system = KalibrCalibrationSystem(config_path="conf/kalibr.yaml")
+    script_directory = os.path.dirname(os.path.abspath(__file__))
+    config_path = os.path.join(script_directory, "conf", "kalibr.yaml")
+    calibration_system = KalibrCalibrationSystem(config_path=config_path)
     calibration_system.run_calibration()
 
 

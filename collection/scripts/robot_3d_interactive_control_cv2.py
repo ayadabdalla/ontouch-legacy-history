@@ -196,7 +196,7 @@ class RobotInteractiveController:
             self._load_camera_extrinsics()
             if self.enable_orbbec:
                 print("Setting up Orbbec camera pipeline...")
-                for i in range(20):
+                while True:
                     try:
                         self.orbbec_camera = OrbbecCamera()
                         self.orbbec_camera.initialize_stream(enable_sync=True)
@@ -477,11 +477,11 @@ class RobotInteractiveController:
             cv2.imshow(self.segmentation_window, overlay)
 
     def _overlay_3d_pose_on_image(self, pose,overlay):
-        if pose is not None:
+        if pose[0] is not None:
             axis_length = 0.1
             # Apply inverse of cam2robot on the pose
             cam2robot_inv = np.linalg.inv(self.camera_extrinsics[self.active_camera])
-            pose_in_camera_frame = np.dot(cam2robot_inv, pose)
+            pose_in_camera_frame = np.dot(cam2robot_inv, pose[0])
                 # convert intr to OpenCV format from Open3D
             intr = self.cfg.CAMERA_INTRINSICS[self.active_camera]
                 # OpenCV intrinsic matrix

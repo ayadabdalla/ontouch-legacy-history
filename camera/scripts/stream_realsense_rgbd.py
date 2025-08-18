@@ -4,7 +4,7 @@ import logging
 import cv2
 import numpy as np
 from omegaconf import OmegaConf
-from camera.camera import RealSenseCamera
+from camera.realsense_camera import RealSenseCamera
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
@@ -12,9 +12,9 @@ logger.addHandler(logging.StreamHandler())
 
 cameras_info = {
     # "D435_0": "243522070364",
-    "D435_1": "244222071045",
+    # "D435_1": "244222071045",
     # "D435_2": "243522070385",
-    # "D405": "218622278131"
+    "D405": "218622278131"
 }
 config ={
     "width": 640,
