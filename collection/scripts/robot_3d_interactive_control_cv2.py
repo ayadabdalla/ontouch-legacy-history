@@ -11,19 +11,23 @@ from scipy.spatial.transform import Rotation as R
 import time
 from typing import List, Optional, Dict, Tuple
 import open3d as o3d
-from sam.src.sam2_class import SAM2Segmentator
+import torch
 
 # repository dependencies
 from clients.rpc_client import RPCClient
 from camera.realsense_camera import RealSenseCamera
 from camera.orbbec_camera import OrbbecCamera
+from tracker.OnlineObjectReconstructor import OnlineObjectReconstructor
+from tracker.Onlineo3d_viewer import ContinuousO3DViewer
+from tracker.utils import make_o3d_intrinsics
+# from tracker.cotracker import _ensure_cotracker_loaded, _cotracker_reset_session, _cotracker_process_step, _cotracker_draw_overlays, _launch_cotracker_click_ui
+from sam.src.sam2_class import SAM2Segmentator
 
 # device libraries
 from digit_interface import Digit
 
-from tracker.OnlineObjectReconstructor import OnlineObjectReconstructor
-from tracker.Onlineo3d_viewer import ContinuousO3DViewer
-from tracker.utils import make_o3d_intrinsics
+from cotracker.predictor import CoTrackerOnlinePredictor
+
 
 
 class RobotInteractiveController:
@@ -120,6 +124,27 @@ class RobotInteractiveController:
         self.show_segmentation: bool = False
         self.prompt_points: Dict[str, List[Tuple[int, int]]] = {}  # Points for SAM2 segmentation
         self.mask_centroid: Optional[Tuple[int, int]] = None  # Centroid of the segmentation mask
+
+        # --- CoTracker state ---
+        self.tracking_mode: bool = False            # toggle with 'c'
+        self.tracker_active: bool = False           # running/pause
+        self.cotracker_model = None                 # will be loaded on first use
+        self.cotracker_device = (
+            "cuda" if torch.cuda.is_available() else
+            "mps" if torch.backends.mps.is_available() else
+            "cpu"
+        )
+        self.cotracker_step = None                  # model.step once model is loaded
+        self.cotracker_window: list[np.ndarray] = []  # recent RGB frames (numpy, RGB)
+        self.cotracker_queries = None               # torch tensor [1, N, 3] (t,x,y)
+        self.cotracker_is_first_step = True
+        self.cotracker_pred_tracks = None           # last tracks [1, T, N, 2]
+        self.cotracker_pred_visibility = None
+        self.cotracker_clicked_pts: list[tuple[int,int]] = []  # temp buffer before start
+        self.cotracker_active_camera_at_start: str = None      # bind session to one cam
+        self.cotracker_key_window = "Click points (ENTER=start, BACKSPACE=undo)"
+        self.cotracker_checkpoint: str | None = None # set via config or None => torch.hub
+
 
         # Camera images storage
         self.camera_images: Dict[str, np.ndarray] = {}
@@ -394,7 +419,6 @@ class RobotInteractiveController:
                                 self.current_color_image = image.copy()
                                 # RealSense doesn't provide depth in this setup
                                 self.depth_data = self.camera_depth_data[name]
-                                # breakpoint()
                             break
                     except Exception as e:
                         print(f"Error getting image from {name}: {e}")
@@ -403,6 +427,9 @@ class RobotInteractiveController:
         # Create and display main view
         if self.current_color_image is not None:
             display_image = self._create_display_image(self.current_color_image)
+             # --- overlay CoTracker tracks if running ---
+            if self.tracking_mode and self.tracker_active:
+                display_image = self._cotracker_draw_overlays(display_image)
             cv2.imshow(self.main_window, display_image)
 
         # Display depth visualization
@@ -442,7 +469,23 @@ class RobotInteractiveController:
 
                 self.threed_object_poses[cam] = self.pose_reconstructor.update(color, depth, mask,
                                                       depth_scale=1/self.camera_depth_data_scale.get(cam, 1/1000.0))
-                print(f"Updated pose from {cam}:\n{self.threed_object_poses[cam]}")
+                # print(f"Updated pose from {cam}:\n{self.threed_object_poses[cam]}") # TODO:: logging
+
+        # --- CoTracker frame ingestion & step ---
+        if self.tracking_mode and self.current_color_image is not None:
+            # bind a session to the first camera we start tracking on
+            if self.cotracker_active_camera_at_start is None:
+                self.cotracker_active_camera_at_start = self.active_camera
+
+            if self.active_camera == self.cotracker_active_camera_at_start and self.tracker_active:
+                # current_color_image is RGB already (you keep color as RGB)
+                self.cotracker_window.append(self.current_color_image.copy())
+
+                # Run a step each time we have a multiple of model.step new frames
+                if self.cotracker_model is not None and self.cotracker_step is not None:
+                    if len(self.cotracker_window) >= 2*self.cotracker_step and (len(self.cotracker_window) % self.cotracker_step == 0):
+                        self._cotracker_process_step()
+
 
         # Display segmentation view
         if self.enable_sam2 and self.show_segmentation and self.sam2_segmentators[self.active_camera]:
@@ -897,9 +940,35 @@ class RobotInteractiveController:
                         cv2.destroyWindow(self.segmentation_window)
                     return True
 
+            # Toggle tracking mode: 'c'
+            if key == ord("c"):
+                # If Shift+C (capital C) pressed, hard reset
+                if (cv2.getWindowProperty(self.main_window, cv2.WND_PROP_VISIBLE) >= 0) and (cv2.waitKey(1) & 0xFF) == ord('C'):
+                    print("Resetting CoTracker session")
+                    self._cotracker_reset_session()
+                    self.tracking_mode = False
+                    return True
+
+                self.tracking_mode = not self.tracking_mode
+                print(f"Tracking mode {'ON' if self.tracking_mode else 'OFF'}")
+                if not self.tracking_mode:
+                    self._cotracker_reset_session()
+                else:
+                    # Prepare to collect first-frame clicks for queries
+                    self._ensure_cotracker_loaded()
+                    self._cotracker_reset_session()
+                    self._launch_cotracker_click_ui()
+                return True
+            
             # Check if robot is moving
             if not self._is_robot_stationary():
                 print("Robot is still moving, please wait...")
+                return True
+
+            # Pause/Resume tracking: 'p'
+            if key == ord("p") and self.tracking_mode:
+                self.tracker_active = not self.tracker_active
+                print(f"Tracking {'resumed' if self.tracker_active else 'paused'}")
                 return True
 
             # Get current pose
@@ -1157,6 +1226,158 @@ class RobotInteractiveController:
 
         print("Cleanup complete")
 
+
+    def _ensure_cotracker_loaded(self):
+        if self.cotracker_model is not None:
+            return
+        if self.cotracker_checkpoint:
+            self.cotracker_model = CoTrackerOnlinePredictor(checkpoint=self.cotracker_checkpoint)
+        else:
+            # lightweight hub fetch of the online variant
+            self.cotracker_model = torch.hub.load("facebookresearch/co-tracker", "cotracker3_online")
+        self.cotracker_step = 2
+        self.cotracker_model.step = 2
+        self.cotracker_model = self.cotracker_model.to(self.cotracker_device)
+        # self.cotracker_step = getattr(self.cotracker_model, "step", 8)  # safe default
+
+    def _cotracker_reset_session(self):
+        self.tracker_active = False
+        self.cotracker_is_first_step = True
+        self.cotracker_window.clear()
+        self.cotracker_queries = None
+        self.cotracker_pred_tracks = None
+        self.cotracker_pred_visibility = None
+        self.cotracker_clicked_pts.clear()
+        self.cotracker_active_camera_at_start = None
+
+    def _cotracker_process_step(self):
+        """Runs the online step on the last 2*step frames from the window."""
+        if self.cotracker_model is None or len(self.cotracker_window) < 2*self.cotracker_step:
+            return
+
+        # stack last 2*step frames
+        frames = self.cotracker_window[-2*self.cotracker_step:]
+        video_chunk = (
+            torch.tensor(np.stack(frames), device=self.cotracker_device)
+            .float()
+            .permute(0, 3, 1, 2)[None]  # (1, T, 3, H, W)
+        )
+        # ensure video_chunk is at least 2*step frames
+        if video_chunk.shape[1] < 2 * self.cotracker_step:
+            print("Not enough frames in the window for CoTracker step.")
+            return
+        out = self.cotracker_model(
+            video_chunk,
+            is_first_step=self.cotracker_is_first_step,
+            queries=self.cotracker_queries,
+            grid_query_frame=0,  # queries are at t=0 inside the chunk
+        )
+        self.cotracker_pred_tracks, self.cotracker_pred_visibility = out
+        self.cotracker_is_first_step = False
+
+    def _cotracker_draw_overlays(self, image_rgb: np.ndarray) -> np.ndarray:
+        """Overlay tracks on the RGB image (expects RGB; converts to BGR for drawing then back)."""
+        if self.cotracker_pred_tracks is None:
+            return image_rgb
+
+        img = image_rgb.copy()
+        h, w = img.shape[:2]
+
+        # current time index is the last in the current chunk
+        tracks = self.cotracker_pred_tracks  # [1, T, N, 2]
+        vis = self.cotracker_pred_visibility # [1, T, N]
+        t_idx = tracks.shape[1] - 1
+        pts = tracks[0, t_idx].detach().cpu().numpy()   # [N, 2] in (x,y)
+        vmask = vis[0, t_idx].detach().cpu().numpy().astype(bool) if vis is not None else np.ones((pts.shape[0],), bool)
+
+        # Draw with cv2 (BGR)
+        bgr = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+
+        # Draw trajectories (a short tail from the last few steps if available)
+        tail = min(20, tracks.shape[1])  # last 20 steps tail
+        for n in range(pts.shape[0]):
+            if not vmask[n]:
+                continue
+            # draw tail
+            tail_xy = tracks[0, max(0, t_idx - tail + 1):t_idx+1, n].detach().cpu().numpy()
+            for k in range(1, tail_xy.shape[0]):
+                p0 = tuple(np.round(tail_xy[k-1]).astype(int))
+                p1 = tuple(np.round(tail_xy[k]).astype(int))
+                if 0 <= p0[0] < w and 0 <= p0[1] < h and 0 <= p1[0] < w and 0 <= p1[1] < h:
+                    cv2.line(bgr, p0, p1, (0, 200, 255), 2)
+
+            # draw current point
+            p = tuple(np.round(pts[n]).astype(int))
+            if 0 <= p[0] < w and 0 <= p[1] < h:
+                cv2.circle(bgr, p, 4, (0, 255, 0), -1)
+
+        return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+
+    def _launch_cotracker_click_ui(self):
+        """Interactive click UI on the first visible frame of the session."""
+        if self.current_color_image is None:
+            print("No frame available to initialize CoTracker.")
+            self.tracking_mode = False
+            return
+
+        # Bind to the active camera at start
+        self.cotracker_active_camera_at_start = self.active_camera
+
+        # Work on a BGR copy for OpenCV UI
+        ui_bgr = cv2.cvtColor(self.current_color_image, cv2.COLOR_RGB2BGR).copy()
+        ui_window = self.cotracker_key_window
+        cv2.namedWindow(ui_window, cv2.WINDOW_NORMAL)
+        cv2.imshow(ui_window, ui_bgr)
+
+        self.cotracker_clicked_pts.clear()
+
+        def on_mouse(event, x, y, flags, param):
+            if event == cv2.EVENT_LBUTTONDOWN:
+                self.cotracker_clicked_pts.append((x, y))
+                cv2.circle(ui_bgr, (x, y), 4, (0, 255, 0), -1)
+                cv2.imshow(ui_window, ui_bgr)
+
+        cv2.setMouseCallback(ui_window, on_mouse)
+
+        # Key loop
+        while True:
+            key = cv2.waitKey(20) & 0xFF
+            if key == 13:  # ENTER
+                break
+            elif key == 8:  # BACKSPACE
+                if self.cotracker_clicked_pts:
+                    self.cotracker_clicked_pts.pop()
+                    ui_bgr[:] = cv2.cvtColor(self.current_color_image, cv2.COLOR_RGB2BGR)
+                    for (x, y) in self.cotracker_clicked_pts:
+                        cv2.circle(ui_bgr, (x, y), 4, (0, 255, 0), -1)
+                    cv2.imshow(ui_window, ui_bgr)
+            elif key == 27:  # ESC cancels
+                self.tracking_mode = False
+                self._cotracker_reset_session()
+                cv2.destroyWindow(ui_window)
+                print("Tracking canceled.")
+                return
+
+        cv2.destroyWindow(ui_window)
+
+        if not self.cotracker_clicked_pts:
+            print("No points selected. Tracking not started.")
+            self.tracking_mode = False
+            return
+
+        # Prepare queries at t=0 relative to the online chunk (we will feed 2*step frames)
+        N = len(self.cotracker_clicked_pts)
+        print(f"Selected {N} points for CoTracker.")
+        self.cotracker_queries = torch.tensor(
+            [[[0, x, y] for (x, y) in self.cotracker_clicked_pts]],
+            dtype=torch.float,
+            device=self.cotracker_device
+        )
+
+        # Seed the frame window with the current frame so that when 2*step frames accumulate we can start
+        self.cotracker_window = [self.current_color_image.copy()]
+        self.cotracker_is_first_step = True
+        self.tracker_active = True
 
 def main():
     """Main entry point with example usage."""

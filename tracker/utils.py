@@ -5,7 +5,7 @@ import logging
 
 # Configure logger
 logger = logging.getLogger(__name__)
-logging.basicConfig(level=logging.WARNING)
+logging.disable(logging.CRITICAL)
 
 ###############################################################################
 #                           Helper utilities                                 #

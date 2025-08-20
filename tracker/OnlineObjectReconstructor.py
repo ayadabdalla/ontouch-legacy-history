@@ -14,6 +14,7 @@ from tracker.Onlineo3d_viewer import ContinuousO3DViewer
 from tracker.utils import depth_color_mask_to_rgbd
 
 logger = logging.getLogger(__name__)
+logger.disabled = True
 
 
 class OnlineObjectReconstructor:
