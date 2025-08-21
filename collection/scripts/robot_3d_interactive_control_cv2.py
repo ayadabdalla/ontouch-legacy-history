@@ -136,20 +136,11 @@ class RobotInteractiveController:
         self.cotracker = CoTrackerSession(
             checkpoint=self.cotracker_checkpoint,
             device=self.cotracker_device,
-            step=2,
+            step=self.cfg.cotracker_cfg.step,
             click_window_title=self.cotracker_key_window,
         )
         self.tracking_mode: bool = False            # toggle with 'c'
         self.tracker_active: bool = False           # running/pause
-        # self.cotracker_model = None                 # will be loaded on first use
-        # self.cotracker_step = None                  # model.step once model is loaded
-        # self.cotracker_window: list[np.ndarray] = []  # recent RGB frames (numpy, RGB)
-        # self.cotracker_queries = None               # torch tensor [1, N, 3] (t,x,y)
-        # self.cotracker_is_first_step = True
-        # self.cotracker_pred_tracks = None           # last tracks [1, T, N, 2]
-        # self.cotracker_pred_visibility = None
-        # self.cotracker_clicked_pts: list[tuple[int,int]] = []  # temp buffer before start
-        # self.cotracker_active_camera_at_start: str = None      # bind session to one cam
 
 
         # Camera images storage
@@ -438,6 +429,14 @@ class RobotInteractiveController:
                 display_image = self.cotracker.draw_overlays(display_image)
             cv2.imshow(self.main_window, display_image)
 
+        # --- CoTracker frame ingestion & step ---
+        if self.tracking_mode and self.current_color_image is not None:
+            # bind once
+            if self.cotracker.bound_camera is None:
+                self.cotracker.bound_camera = self.active_camera
+            if self.active_camera == self.cotracker.bound_camera and self.cotracker.is_active:
+                self.cotracker.ingest_frame(self.current_color_image)
+
         # Display depth visualization
         if self.depth_data is not None:
             depth_colormap = self._create_depth_colormap(self.depth_data)
@@ -476,23 +475,6 @@ class RobotInteractiveController:
                 self.threed_object_poses[cam] = self.pose_reconstructor.update(color, depth, mask,
                                                       depth_scale=1/self.camera_depth_data_scale.get(cam, 1/1000.0))
                 # print(f"Updated pose from {cam}:\n{self.threed_object_poses[cam]}") # TODO:: logging
-
-        # --- CoTracker frame ingestion & step ---
-        if self.tracking_mode and self.current_color_image is not None:
-            # bind once
-            if self.cotracker.bound_camera is None:
-                self.cotracker.bound_camera = self.active_camera
-            if self.active_camera == self.cotracker.bound_camera and self.cotracker.is_active:
-                self.cotracker.ingest_frame(self.current_color_image)
-
-            if self.active_camera and self.tracker_active: #TODO:: ensure the same camera is active, that was active at start
-                # current_color_image is RGB already (you keep color as RGB)
-                self.cotracker_window.append(self.current_color_image.copy())
-
-                # Run a step each time we have a multiple of model.step new frames
-                if self.cotracker_model is not None and self.cotracker_step is not None:
-                    if len(self.cotracker_window) >= 2*self.cotracker_step and (len(self.cotracker_window) % self.cotracker_step == 0):
-                        self._cotracker_process_step()
 
 
         # Display segmentation view

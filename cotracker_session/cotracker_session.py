@@ -39,6 +39,7 @@ class CoTrackerSession:
             )
         )
         self.step = int(step)
+        self.effective_step = int(step)
         self.click_window_title = click_window_title
 
         # model & state
@@ -54,7 +55,7 @@ class CoTrackerSession:
 
     # ------------------------ lifecycle ------------------------
     def ensure_loaded(self) -> None:
-        """Load CoTracker online model lazily."""
+        """Load CoTracker online model lazily and synchronize step size."""
         if self.model is not None:
             return
         if self.checkpoint:
@@ -64,11 +65,17 @@ class CoTrackerSession:
             # lightweight hub fetch of the online variant
             self.model = torch.hub.load("facebookresearch/co-tracker", "cotracker3_online")
         self.model = self.model.to(self.device)
-        # normalize the internal step for consistency with caller
+        # Try to enforce desired step on the model, then adopt whatever the model actually uses
         try:
-            self.model.step = int(self.step)
+            if hasattr(self.model, "step"):
+                self.model.step = int(self.step)
+            if hasattr(self.model.model, "window_len"):
+                self.model.model.window_len = int(self.step * 2)
         except Exception:
             pass
+        # Effective step the model will run with (guards against defaults like 8)
+        self.effective_step = int(getattr(self.model, "step", self.step))
+        self.step = self.effective_step
 
     def reset(self) -> None:
         self.active = False
@@ -122,9 +129,13 @@ class CoTrackerSession:
             video_chunk,
             is_first_step=self.is_first_step,
             queries=self.queries,
-            grid_query_frame=0,
         )
         self.pred_tracks, self.pred_visibility = out
+        # After the first successful step, switch to continuation mode: clear queries
+        # Some CoTracker online variants expect queries only on the first step. Keeping
+        # them can lead to internal padding mismatches (e.g., step=8 vs Tprev=0).
+        if self.is_first_step:
+            self.queries = None
         self.is_first_step = False
 
     # ------------------------ drawing -------------------------
