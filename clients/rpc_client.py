@@ -22,7 +22,7 @@ class RPCClient:
             print(f"Protocol error: {err.url} {err.errcode} {err.errmsg}")
             raise
         except Exception as err:
-            print(f"Unexpected error: {err}")
+            # print(f"Unexpected error: {err}")
             raise
     
     def close(self):

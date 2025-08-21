@@ -111,7 +111,7 @@ class CoTrackerSession:
         if self.active and self.model is not None:
             need = 2 * self.step
             if len(self.window) >= need and (len(self.window) % self.step == 0):
-                self._process_step()
+                return self._process_step()
 
     def _process_step(self) -> None:
         if self.model is None:
@@ -138,6 +138,7 @@ class CoTrackerSession:
             self.queries = None
         self.is_first_step = False
 
+        return self.pred_tracks, self.pred_visibility
     # ------------------------ drawing -------------------------
     def draw_overlays(self, image_rgb: np.ndarray) -> np.ndarray:
         """Return a copy of image_rgb with current tracks overlayed."""

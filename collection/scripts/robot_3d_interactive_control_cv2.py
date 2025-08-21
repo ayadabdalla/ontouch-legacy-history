@@ -141,6 +141,7 @@ class RobotInteractiveController:
         )
         self.tracking_mode: bool = False            # toggle with 'c'
         self.tracker_active: bool = False           # running/pause
+        self.raw_correspondences: List[List[Tuple[int, int]]] = []  # Store raw correspondences from CoTracker
 
 
         # Camera images storage
@@ -435,7 +436,9 @@ class RobotInteractiveController:
             if self.cotracker.bound_camera is None:
                 self.cotracker.bound_camera = self.active_camera
             if self.active_camera == self.cotracker.bound_camera and self.cotracker.is_active:
-                self.cotracker.ingest_frame(self.current_color_image)
+                self.raw_correspondences = self.cotracker.ingest_frame(self.current_color_image)
+                if self.raw_correspondences is not None:
+                    self.raw_correspondences = self.raw_correspondences[0]
 
         # Display depth visualization
         if self.depth_data is not None:
@@ -472,7 +475,7 @@ class RobotInteractiveController:
                     self.pose_reconstructor.cam2robot = cam2robot
                     self.pose_reconstructor.window_size = self.window_size[cam]
 
-                self.threed_object_poses[cam] = self.pose_reconstructor.update(color, depth, mask,
+                self.threed_object_poses[cam] = self.pose_reconstructor.update(color, depth, mask, self.raw_correspondences,
                                                       depth_scale=1/self.camera_depth_data_scale.get(cam, 1/1000.0))
                 # print(f"Updated pose from {cam}:\n{self.threed_object_poses[cam]}") # TODO:: logging
 
@@ -1080,11 +1083,6 @@ class RobotInteractiveController:
                     current_translation[2] = 0.05
 
 
-
-
-
-
-
             # Handle mode switches
             elif key == ord("g"):  # Enable guiding mode
                 print(self.robot.call("set_guiding_mode", True))
@@ -1226,7 +1224,7 @@ def main():
         enable_force_controller=False,  # Enable force estimation controller
         enable_pose_tracker=True,
         enable_recording=False,  # Set to True to enable recording
-        sam2_checkpoint="/mnt/dataset_drive/ayad/phantom-touch/models/sam2/checkpoints/sam2.1_hiera_small.pt",  # Path to SAM2 checkpoint
+        sam2_checkpoint="/mnt/dataset_drive/ayad/data/phantom-touch/models/sam2/checkpoints/sam2.1_hiera_small.pt",  # Path to SAM2 checkpoint
         gt_mesh_path="/home/epon04yc/ontouch/data/Print_Leader_SO_ARM100_08k_UP_Prusa_SO_ARM100_08k_2.stl",
         window_size={"orbbec":(1920, 1080),"rs_D435":(640, 480),"rs_D405":(640, 480)},  # Set window size for each camera
     )

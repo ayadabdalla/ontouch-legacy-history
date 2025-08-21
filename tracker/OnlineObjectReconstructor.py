@@ -11,7 +11,7 @@ from tracker.OnlinePoseTracker import (
     STABLE_CONFIG
 )
 from tracker.Onlineo3d_viewer import ContinuousO3DViewer
-from tracker.utils import depth_color_mask_to_rgbd
+from tracker.utils import correspondences_to_pcd_indices, depth_color_mask_to_rgbd
 
 logger = logging.getLogger(__name__)
 logger.disabled = True
@@ -147,6 +147,7 @@ class OnlineObjectReconstructor:
         color: np.ndarray,
         depth: np.ndarray,
         mask: np.ndarray | None = None,
+        point_correspondences: Optional[list[tuple[int, int]]] = None,
         *,
         depth_scale: float = 1000.0,
         depth_trunc: float = 3.0,
@@ -208,14 +209,41 @@ class OnlineObjectReconstructor:
             
             # Transform to robot frame
             pcd_robot = pcd_cam.transform(self.cam2robot)
+            # Now map pixels to indices in pcd_robot:
+            if len(point_correspondences) == 0:
+                print("No correspondences provided")
+                return np.eye(4), quality_metrics
+            else:
+                print(f"Processing {point_correspondences.shape} correspondences")
+                point_correspondences = point_correspondences[:,-1,:,:]
+            indices, points_robot, valid, d2 = correspondences_to_pcd_indices(
+                point_correspondences,
+                depth=depth,              # same depth used to build rgbd
+                mask=mask,                # enforce the same mask used for PCD
+                intr=self.intr,
+                cam2robot=self.cam2robot,
+                pcd_robot=pcd_robot,
+                depth_scale=depth_scale,
+                depth_trunc=depth_trunc,
+                radius=0.01,              # e.g., 1 cm gating (tune as needed) or None for plain NN
+            )
+
+            # Filter to good matches for ICP
+            good = (indices >= 0) & valid
+            print(f"Good correspondences: {np.sum(good)} / {len(indices)}")
+            icp_seed_indices = indices[good]
+            icp_seed_points = points_robot[good]  # 3D points in robot frame
+
+            icp_reference_indices = np.arange(icp_seed_indices) #TODO:: select reference indices based on your logic
+            # create a pair of correspondences
+            raw_corres = np.stack((icp_seed_indices, icp_reference_indices), axis=1)
+
+            if np.sum(good) > 0:
+                breakpoint()
             quality_metrics['point_count'] = len(pcd_robot.points)
             
             # Update tracker
-            if hasattr(self.tracker, 'update_with_fallback'):
-                pose_robot, source, target, quality_metrics = self.tracker.update_with_fallback(pcd_robot)
-            else:
-                breakpoint()
-                pose_robot, source, target, quality_metrics = self.tracker.update(pcd_robot)
+            pose_robot, source, target, quality_metrics = self.tracker.update(pcd_robot,raw_corres)
 
             # Extract quality metrics from tracker
             if hasattr(self.tracker, 'failed_registrations'):
