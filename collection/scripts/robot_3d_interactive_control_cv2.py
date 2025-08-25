@@ -27,6 +27,8 @@ from sam.src.sam2_class import SAM2Segmentator
 from digit_interface import Digit
 
 from cotracker_session.cotracker_session import CoTrackerSession
+# add at top of file with other imports
+from tracker.reference_index_picker import pick_reference_indices_on_geometry
 
 
 
@@ -142,6 +144,7 @@ class RobotInteractiveController:
         self.tracking_mode: bool = False            # toggle with 'c'
         self.tracker_active: bool = False           # running/pause
         self.raw_correspondences: List[List[Tuple[int, int]]] = []  # Store raw correspondences from CoTracker
+        self.target_ref_indices: Optional[np.ndarray] = None
 
 
         # Camera images storage
@@ -263,14 +266,6 @@ class RobotInteractiveController:
                 except Exception as e:
                     print(f"Warning: Failed to initialize digit sensor {serial}: {e}")
 
-            # Initialize visualization windows
-            print("Initializing display windows...")
-            self._initialize_opencv_windows()
-            if self.enable_online_reconstruction:
-                self.viewer = ContinuousO3DViewer()
-            else:
-                self.viewer = None
-
             # Initialize models and algorithms
             if self.enable_sam2:
                 from sam.src.sam2_class import SAM2Segmentator
@@ -285,6 +280,39 @@ class RobotInteractiveController:
                                         checkpoint_path=self.sam2_checkpoint)
                     self.sam2_segmentators[cam] = seg
                     print(f"SAM2 segmentation initialized for camera: {cam}")
+
+            # Initialize visualization windows
+            print("Initializing display windows...")
+            self._initialize_opencv_windows()
+            if self.enable_online_reconstruction:
+                self.viewer = ContinuousO3DViewer()
+            else:
+                self.viewer = None
+
+            # Initialize 3D object pose tracker
+            if self.enable_pose_tracker: 
+                # Load the full CAD model
+                gt_mesh = o3d.io.read_triangle_mesh(self.gt_mesh_path)
+                vertices = np.asarray(gt_mesh.vertices)
+                vertices /= 1000.0  # Convert from mm to meters
+                # vertices *= 0.2     # Scale down to 20% of original size
+                gt_mesh.vertices = o3d.utility.Vector3dVector(vertices)
+                gt_mesh.compute_vertex_normals()
+
+                # Build Open3D intrinsics for the active camera
+                cam_int = self.cfg.CAMERA_INTRINSICS[self.active_camera]
+                width, height = self.window_size[self.active_camera]
+                intrinsics = make_o3d_intrinsics(
+                    cam_int["fx"], cam_int["fy"], cam_int["cx"], cam_int["cy"],
+                    width, height
+                )
+                # Get the camera-to-robot transformation
+                cam2robot = self.camera_extrinsics[self.active_camera]
+                # Instantiate the pose tracker
+                self.pose_reconstructor = OnlineObjectReconstructor(
+                    intrinsics, cam2robot, gt_geom=gt_mesh, viewer=self.viewer,
+                )
+                print("Pose tracker initialized successfully")
 
             from sparsh.scripts.digit_force_estimation import demo  # Initialize sparsh-based force controller
             if self.enable_force_controller:
@@ -306,31 +334,6 @@ class RobotInteractiveController:
                     force_controller_parameters,
                     run_model=False,
                 )
-
-            if self.enable_pose_tracker: # Initialize 3D object pose tracker
-
-                # Load the full CAD model
-                gt_mesh = o3d.io.read_triangle_mesh(self.gt_mesh_path)
-                vertices = np.asarray(gt_mesh.vertices)
-                vertices /= 1000.0  # Convert from mm to meters
-                # vertices *= 0.2     # Scale down to 20% of original size
-                gt_mesh.vertices = o3d.utility.Vector3dVector(vertices)
-                gt_mesh.compute_vertex_normals()
-
-                # Build Open3D intrinsics for the active camera
-                cam_int = self.cfg.CAMERA_INTRINSICS[self.active_camera]
-                width, height = self.window_size[self.active_camera]
-                intrinsics = make_o3d_intrinsics(
-                    cam_int["fx"], cam_int["fy"], cam_int["cx"], cam_int["cy"],
-                    width, height
-                )
-                # Get the camera-to-robot transformation
-                cam2robot = self.camera_extrinsics[self.active_camera]
-                # Instantiate the pose tracker
-                self.pose_reconstructor = OnlineObjectReconstructor(
-                    intrinsics, cam2robot, gt_mesh=gt_mesh, viewer=self.viewer,
-                )
-                print("Pose tracker initialized successfully")
             
             print("Initialization complete!")
             return True
@@ -474,7 +477,6 @@ class RobotInteractiveController:
                     self.pose_reconstructor.intr = intr
                     self.pose_reconstructor.cam2robot = cam2robot
                     self.pose_reconstructor.window_size = self.window_size[cam]
-
                 self.threed_object_poses[cam] = self.pose_reconstructor.update(color, depth, mask, self.raw_correspondences,
                                                       depth_scale=1/self.camera_depth_data_scale.get(cam, 1/1000.0))
                 # print(f"Updated pose from {cam}:\n{self.threed_object_poses[cam]}") # TODO:: logging
@@ -946,6 +948,30 @@ class RobotInteractiveController:
                     self.cotracker.resume()
                 return True
             
+            if key == ord("y"):  # pick target reference indices
+                try:
+                    if not (self.enable_pose_tracker and self.pose_reconstructor):
+                        print("Pose reconstructor not available.")
+                        return True
+                    # fetch the target geometry from the tracker
+                    tracker = self.pose_reconstructor.tracker
+                    target_geom = getattr(tracker, "target_pcd", None) or getattr(tracker, "target_pcd_raw", None)
+                    if target_geom is None:
+                        print("No target geometry found on tracker.")
+                        return True
+
+                    print("Open3D: Shift+Click to pick points. Press 'Q' when done.")
+                    picked = pick_reference_indices_on_geometry(target_geom)
+                    if picked.size == 0:
+                        print("No indices picked.")
+                        return True
+
+                    self.target_ref_indices = picked
+                    self.pose_reconstructor.set_reference_indices(self.target_ref_indices)
+                    print(f"Picked {picked.size} target indices.")
+                except Exception as e:
+                    print(f"Reference picking failed: {e}")
+                return True
             # Check if robot is moving
             if not self._is_robot_stationary():
                 print("Robot is still moving, please wait...")
@@ -1217,7 +1243,7 @@ def main():
         cfg_path = "/home/epon04yc/ontouch/collection/config/interactive_controller_cfg.yaml",# TODO: remove hardcode
         robot_url="http://172.29.4.15:8079/RPC2",
         digit_serials=("D20866","D20955"),
-        enable_realsense=True,  # Enable RealSense camerasg
+        enable_realsense=False,  # Enable RealSense camerasg
         enable_orbbec=True,  # Enable Orbbec camera
         enable_online_reconstruction=False,  # Enable online reconstruction
         enable_sam2=True,  # Enable SAM2 segmentation

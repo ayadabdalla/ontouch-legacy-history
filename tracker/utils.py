@@ -74,9 +74,7 @@ def correspondences_to_pcd_indices(
     fx, fy = intr.get_focal_length()
     cx, cy = intr.get_principal_point()
 
-    # convert coords from tensor to numpy array
-    coords = correspondences.cpu().numpy()
-    coords = np.asarray(coords, dtype=np.int64).squeeze()
+    coords = np.asarray(correspondences, dtype=np.int64).squeeze()
     if coords.ndim != 2 or coords.shape[1] != 2:
         raise ValueError("correspondences must be iterable of (x, y)")
 

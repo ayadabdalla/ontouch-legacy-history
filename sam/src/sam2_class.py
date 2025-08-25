@@ -84,8 +84,6 @@ class SAM2Segmentator:
         """
         if mask is None:
             return frame.copy()
-        # convert to numpy array if not already
-        # breakpoint()
         mask = (torch.sigmoid(mask) > 0.5).to(torch.uint8)
 
         if not isinstance(mask, np.ndarray):
