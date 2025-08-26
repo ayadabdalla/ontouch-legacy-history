@@ -163,7 +163,7 @@ class CoTrackerSession:
 
         # Threshold visibility to avoid drawing low-confidence points
         if vis is not None:
-            vmask = (vis[t_idx] > 0.7)                            # <- threshold
+            vmask = (vis[t_idx] > 0)                            # <- threshold
         else:
             vmask = np.ones((pts_now.shape[0],), dtype=bool)
 

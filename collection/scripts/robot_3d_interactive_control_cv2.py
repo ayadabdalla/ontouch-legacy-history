@@ -142,8 +142,9 @@ class RobotInteractiveController:
             click_window_title=self.cotracker_key_window,
         )
         self.tracking_mode: bool = False            # toggle with 'c'
+        self.display_image_tracker: Optional[np.ndarray] = None
         self.tracker_active: bool = False           # running/pause
-        self.raw_correspondences: List[List[Tuple[int, int]]] = []  # Store raw correspondences from CoTracker
+        self.object_observation_keypoints: List[List[Tuple[int, int]]] = []  # Store raw correspondences from CoTracker
         self.target_ref_indices: Optional[np.ndarray] = None
 
 
@@ -428,48 +429,13 @@ class RobotInteractiveController:
         # Create and display main view
         if self.current_color_image is not None:
             display_image = self._create_display_image(self.current_color_image)
-             # --- overlay CoTracker tracks if running ---
-            if self.tracking_mode and self.cotracker.has_model:
-                display_image = self.cotracker.draw_overlays(display_image)
-            cv2.imshow(self.main_window, display_image)
-
-        # --- CoTracker frame ingestion & step ---
-        if self.tracking_mode and self.current_color_image is not None:
-            # bind once
-            if self.cotracker.bound_camera is None:
-                self.cotracker.bound_camera = self.active_camera
-            if self.active_camera == self.cotracker.bound_camera and self.cotracker.is_active:
-                ret = self.cotracker.ingest_frame(self.current_color_image)
-                if ret is not None:
-                    pred_tracks, pred_visibility = ret  # what _process_step() returns
-                    if pred_tracks is not None and len(pred_tracks) > 0:
-                        # To NumPy once
-                        tracks = pred_tracks[0].detach().cpu().numpy()         # (T, N, 2)
-                        vis = (pred_visibility[0].detach().cpu().numpy()
-                            if pred_visibility is not None else None)       # (T, N) or None
-
-                        t_idx = tracks.shape[0] - 1
-                        pts = tracks[t_idx]                                     # (N, 2) latest frame
-
-                        # Visibility mask (thresholded); if no vis, treat all as visible
-                        if vis is None:
-                            mask = np.ones((pts.shape[0],), dtype=bool)
-                        else:
-                            mask = vis[t_idx] > 0.7
-
-                        # Object dtype with None where invisible (good for “missing” semantics)
-                        out = np.empty(pts.shape, dtype=object)                 # (N, 2)
-                        out[:] = None
-                        out[mask] = pts[mask]
-
-                        self.raw_correspondences = out
-
 
         # Display depth visualization
         if self.depth_data is not None:
             depth_colormap = self._create_depth_colormap(self.depth_data)
             cv2.imshow(self.depth_window, depth_colormap)
 
+        # store sam2 masks locally in the method
         masks: Dict[str, np.ndarray] = {}
         if self.enable_sam2:
             for cam, color in self.camera_images.items():
@@ -499,10 +465,47 @@ class RobotInteractiveController:
                     self.pose_reconstructor.intr = intr
                     self.pose_reconstructor.cam2robot = cam2robot
                     self.pose_reconstructor.window_size = self.window_size[cam]
-                self.threed_object_poses[cam] = self.pose_reconstructor.update(color, depth, mask, self.raw_correspondences,
+                self.threed_object_poses[cam] = self.pose_reconstructor.update(color, depth, mask, self.object_observation_keypoints,
                                                       depth_scale=1/self.camera_depth_data_scale.get(cam, 1/1000.0))
                 # print(f"Updated pose from {cam}:\n{self.threed_object_poses[cam]}") # TODO:: logging
 
+        # --- CoTracker frame ingestion & step ---
+        if self.tracking_mode and self.current_color_image is not None:
+            # bind once
+            if self.cotracker.bound_camera is None:
+                self.cotracker.bound_camera = self.active_camera
+            if self.active_camera == self.cotracker.bound_camera and self.cotracker.is_active:
+                ret = self.cotracker.ingest_frame(self.current_color_image)
+                if ret is not None:
+                    pred_tracks, pred_visibility = ret  # what _process_step() returns
+                    if pred_tracks is not None and len(pred_tracks) > 0:
+                        # To NumPy once
+                        tracks = pred_tracks[0].detach().cpu().numpy()         # (T, N, 2)
+                        vis = (pred_visibility[0].detach().cpu().numpy()
+                            if pred_visibility is not None else None)       # (T, N) or None
+
+                        t_idx = tracks.shape[0] - 1
+                        pts = tracks[t_idx]                                     # (N, 2) latest frame
+                        # check if the points lie in the sam2 mask
+                        for cam, mask in masks.items():
+                            if cam == self.active_camera and mask is not None:
+                                pts = pts[mask[pts[:, 1].astype(int), pts[:, 0].astype(int)]]
+                                break
+
+                        # Visibility mask (thresholded); if no vis, treat all as visible
+                        if vis is None:
+                            visibility_mask = np.ones((pts.shape[0],), dtype=bool)
+                        else:
+                            visibility_mask = vis[t_idx] > 0 # visibility is binary
+
+                        # Object dtype with None where invisible (good for “missing” semantics)
+                        out = np.empty(pts.shape, dtype=object)                 # (N, 2)
+                        out[:] = None
+                        out[visibility_mask] = pts[visibility_mask]
+
+                        self.object_observation_keypoints = out
+                         # --- overlay CoTracker tracks if running ---
+                        self.display_image_tracker = self.cotracker.draw_overlays(display_image)
 
         # Display segmentation view
         if self.enable_sam2 and self.show_segmentation and self.sam2_segmentators[self.active_camera]:
@@ -511,12 +514,20 @@ class RobotInteractiveController:
         # Display individual camera feeds
         self._display_individual_camera_feeds()
 
+        # Display digit frames
+        self._display_digit_frames()
+
+        # display only with cotracker frequency if it is initialized, otherwise display with the camera frequency
+        if self.tracking_mode and self.cotracker.has_model:
+            if self.display_image_tracker is not None:
+                cv2.imshow(self.main_window, self.display_image_tracker)
+        else:
+            cv2.imshow(self.main_window, display_image)
+
+
         # Record data if enabled
         if self.enable_recording:
             self._record_frame()
-
-        # Display digit frames
-        self._display_digit_frames()
 
     def _display_segmentation_view(self,pose=None):
         """Display streaming segmentation overlay in separate window."""

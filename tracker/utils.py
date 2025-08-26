@@ -55,7 +55,7 @@ def depth_color_mask_to_rgbd(
     )
 
 
-def correspondences_to_pcd_indices(
+def twodpixels_to_pcd_indices(
     correspondences,                # Iterable[(x, y)]
     depth,                          # HxW, uint16 (in depth_scale units) or float32 meters
     mask,                           # HxW, bool (used to mirror masked PCD)
@@ -68,7 +68,7 @@ def correspondences_to_pcd_indices(
     radius: float | None = None     # meters; if set, only accept matches within this radius
 ):
     """
-    Map pixel correspondences to indices in an existing point cloud (robot frame).
+    Map 2D pixels to indices in an existing point cloud (robot frame).
     """
     H, W = depth.shape[:2]
     fx, fy = intr.get_focal_length()
@@ -79,18 +79,18 @@ def correspondences_to_pcd_indices(
         raise ValueError("correspondences must be iterable of (x, y)")
 
     xs, ys = coords[:, 0], coords[:, 1]
-    inside = (xs >= 0) & (xs < W) & (ys >= 0) & (ys < H)
+    inside = (xs >= 0) & (xs < W) & (ys >= 0) & (ys < H) # inside image bounds
 
     # Depth meters
     z_raw = np.zeros(xs.shape, dtype=np.float32)
     z_raw[inside] = depth[ys[inside], xs[inside]].astype(np.float32)
-    Zm = z_raw / float(depth_scale)
+    Zm = z_raw / float(depth_scale) # convert the depth to meters
 
     if mask is None:
-        in_mask = np.ones_like(inside, dtype=bool)
+        in_mask = np.ones_like(inside, dtype=bool) # inside the masked object
     else:
         in_mask = np.zeros_like(inside, dtype=bool)
-        in_mask[inside] = mask[ys[inside], xs[inside]]
+        in_mask[inside] = mask[ys[inside], xs[inside]] # apply mask on pixels inside the image bounds
 
     has_depth = Zm > 0
     within_trunc = Zm <= float(depth_trunc) if depth_trunc is not None else np.ones_like(Zm, bool)

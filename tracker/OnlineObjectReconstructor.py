@@ -11,7 +11,7 @@ from tracker.OnlinePoseTracker import (
     STABLE_CONFIG,
 )
 from tracker.Onlineo3d_viewer import ContinuousO3DViewer
-from tracker.utils import correspondences_to_pcd_indices, depth_color_mask_to_rgbd
+from tracker.utils import depth_color_mask_to_rgbd, twodpixels_to_pcd_indices
 
 logger = logging.getLogger(__name__)
 logger.disabled = False
@@ -32,8 +32,8 @@ class OnlineObjectReconstructor:
     - Builds an RGBD image and point cloud.
     - Transforms to robot frame.
     - (Optionally) seeds registration with 2D pixel correspondences.
-    - Updates the pose tracker.
-    - (Optionally) updates a viewer.
+    - Updates the 3D object pose tracker.
+    - (Optionally) updates a 3D object viewer.
     """
 
     def __init__(
@@ -64,8 +64,6 @@ class OnlineObjectReconstructor:
 
         if gt_geom is not None:
             self.tracker: OnlinePoseTracker = StaticTargetPoseTracker(gt_geom, **cfg)
-        else:
-            self.tracker = OnlinePoseTracker(**cfg)
 
     # ----------------------------- helpers ---------------------------------
 
@@ -136,7 +134,7 @@ class OnlineObjectReconstructor:
         color: np.ndarray,
         depth: np.ndarray,
         mask: Optional[np.ndarray] = None,
-        point_correspondences: Optional[np.ndarray] = None,  # pixels (u,v) as Nx2 int array
+        object_observation_keypoints: Optional[np.ndarray] = None,  # pixels (u,v) as Nx2 int array from observed image
         *,
         depth_scale: float = 1000.0,
         depth_trunc: float = 3.0,
@@ -195,14 +193,10 @@ class OnlineObjectReconstructor:
             metrics["point_count"] = len(pcd_robot.points)
 
             # Optional pixel → 3D seeding
-            breakpoint()
-            if point_correspondences is not None and len(point_correspondences) > 0:
-                    # point_correspondences = point_correspondences.cpu().numpy()
-                    # point_correspondences = point_correspondences[:,-1,:,:]
-                    # pts2d = np.asarray(point_correspondences, dtype=np.int32).reshape(-1, 2)
+            if object_observation_keypoints is not None and len(object_observation_keypoints) > 0:
 
-                    pts2d, valid_mask = self.build_pts2d_from_corr(point_correspondences, img_w=depth.shape[1], img_h=depth.shape[0])
-                    indices, pts_robot, valid, _ = correspondences_to_pcd_indices(
+                    pts2d, valid_mask = self.build_pts2d_from_corr(object_observation_keypoints, img_w=depth.shape[1], img_h=depth.shape[0])
+                    indices, pts_robot, valid, _ = twodpixels_to_pcd_indices(
                         pts2d,
                         depth=depth, mask=mask, intr=self.intr, cam2robot=self.cam2robot,
                         pcd_robot=pcd_robot, depth_scale=depth_scale, depth_trunc=depth_trunc,
@@ -214,11 +208,11 @@ class OnlineObjectReconstructor:
 
                         # --- NEW: use manually-picked target indices if available ---
                         if self.manual_ref_indices is not None and self.manual_ref_indices.shape[0] == indices.shape[0]:
-                            ref_idx_good = self.manual_ref_indices[good]
+                            manual_refs_M = self.manual_ref_indices[valid_mask]
+                            ref_idx_good = manual_refs_M[good]
                             if ref_idx_good.shape[0] == src_idx.shape[0]:
                                 raw_corres = np.stack([src_idx, ref_idx_good], axis=1)
                                 logger.info("Using manually-picked reference indices.")
-                                # raw_corres = np.stack([ref_idx_good,src_idx], axis=1)
                             else:
                                 # fallback to trivial mapping if filtering changed counts
                                 raw_corres = np.stack([src_idx, np.arange(src_idx.size, dtype=np.int32)], axis=1)
@@ -238,7 +232,6 @@ class OnlineObjectReconstructor:
             if self.viewer is not None:
                 try:
                     # Initialize reference only once when target is first available
-                    breakpoint()
                     if (hasattr(self.viewer, "init_reference") and 
                         target is not None and 
                         hasattr(self.viewer, '_ref_initialized')):
@@ -265,13 +258,6 @@ class OnlineObjectReconstructor:
                         
                 except Exception as e:
                     logger.warning(f"Viewer update failed: {e}")
-                    # Optional: disable viewer on repeated failures
-                    # if not hasattr(self, '_viewer_error_count'):
-                    #     self._viewer_error_count = 0
-                    # self._viewer_error_count += 1
-                    # if self._viewer_error_count > 10:
-                    #     logger.warning("Disabling viewer due to repeated failures")
-                    #     self.viewer = None
 
             metrics["success"] = True
 
