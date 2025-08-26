@@ -54,18 +54,19 @@ class CoTrackerSession:
         self.bound_camera: Optional[str] = None  # optional external binding
 
     # ------------------------ lifecycle ------------------------
+
     def ensure_loaded(self) -> None:
-        """Load CoTracker online model lazily and synchronize step size."""
         if self.model is not None:
             return
         if self.checkpoint:
             from cotracker.predictor import CoTrackerOnlinePredictor
             self.model = CoTrackerOnlinePredictor(checkpoint=self.checkpoint)
         else:
-            # lightweight hub fetch of the online variant
             self.model = torch.hub.load("facebookresearch/co-tracker", "cotracker3_online")
+
         self.model = self.model.to(self.device)
-        # Try to enforce desired step on the model, then adopt whatever the model actually uses
+        self.model.eval()  # <- important
+
         try:
             if hasattr(self.model, "step"):
                 self.model.step = int(self.step)
@@ -73,9 +74,10 @@ class CoTrackerSession:
                 self.model.model.window_len = int(self.step * 2)
         except Exception:
             pass
-        # Effective step the model will run with (guards against defaults like 8)
+
         self.effective_step = int(getattr(self.model, "step", self.step))
         self.step = self.effective_step
+
 
     def reset(self) -> None:
         self.active = False
@@ -119,60 +121,74 @@ class CoTrackerSession:
         need = 2 * self.step
         if len(self.window) < need:
             return
-        frames = self.window[-need:]
+
+        frames = self.window[-need:]  # list of HxWx3 uint8 RGB
         video_chunk = (
-            torch.tensor(np.stack(frames), device=self.device)
+            torch.from_numpy(np.stack(frames))  # (T, H, W, 3)
+            .to(self.device, non_blocking=True)
             .float()
-            .permute(0, 3, 1, 2)[None]  # (1, T, 3, H, W)
+            .div_(255.0)                        # <- scale to [0,1]
+            .permute(0, 3, 1, 2)[None]          # (1, T, 3, H, W)
         )
+
+        # with torch.inference_mode():            # <- no autograd, faster
         out = self.model(
             video_chunk,
             is_first_step=self.is_first_step,
             queries=self.queries,
         )
         self.pred_tracks, self.pred_visibility = out
-        # After the first successful step, switch to continuation mode: clear queries
-        # Some CoTracker online variants expect queries only on the first step. Keeping
-        # them can lead to internal padding mismatches (e.g., step=8 vs Tprev=0).
+
         if self.is_first_step:
             self.queries = None
         self.is_first_step = False
 
         return self.pred_tracks, self.pred_visibility
+
     # ------------------------ drawing -------------------------
     def draw_overlays(self, image_rgb: np.ndarray) -> np.ndarray:
-        """Return a copy of image_rgb with current tracks overlayed."""
         if self.pred_tracks is None or image_rgb is None:
             return image_rgb
 
         img = image_rgb.copy()
         h, w = img.shape[:2]
-        tracks = self.pred_tracks  # [1, T, N, 2]
-        vis = self.pred_visibility  # [1, T, N]
-        t_idx = tracks.shape[1] - 1
-        pts = tracks[0, t_idx].detach().cpu().numpy()
-        vmask = (
-            vis[0, t_idx].detach().cpu().numpy().astype(bool)
-            if vis is not None
-            else np.ones((pts.shape[0],), bool)
-        )
+
+        # Pull once to CPU/NumPy
+        tracks = self.pred_tracks[0].detach().cpu().numpy()      # (T, N, 2)
+        vis = (self.pred_visibility[0].detach().cpu().numpy()
+            if self.pred_visibility is not None else None)     # (T, N)
+
+        t_idx = tracks.shape[0] - 1
+        pts_now = tracks[t_idx]                                    # (N, 2)
+
+        # Threshold visibility to avoid drawing low-confidence points
+        if vis is not None:
+            vmask = (vis[t_idx] > 0.7)                            # <- threshold
+        else:
+            vmask = np.ones((pts_now.shape[0],), dtype=bool)
 
         bgr = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
-        tail = min(20, tracks.shape[1])
-        for n in range(pts.shape[0]):
-            if not vmask[n]:
-                continue
-            tail_xy = tracks[0, max(0, t_idx - tail + 1) : t_idx + 1, n].detach().cpu().numpy()
-            for k in range(1, tail_xy.shape[0]):
-                p0 = tuple(np.round(tail_xy[k - 1]).astype(int))
-                p1 = tuple(np.round(tail_xy[k]).astype(int))
-                if 0 <= p0[0] < w and 0 <= p0[1] < h and 0 <= p1[0] < w and 0 <= p1[1] < h:
-                    cv2.line(bgr, p0, p1, (0, 200, 255), 2)
-            p = tuple(np.round(pts[n]).astype(int))
-            if 0 <= p[0] < w and 0 <= p[1] < h:
-                cv2.circle(bgr, p, 4, (0, 255, 0), -1)
+        tail = min(20, tracks.shape[0])
+
+        # Draw tails using polylines (fewer Python calls)
+        start_t = max(0, t_idx - tail + 1)
+        tail_chunk = tracks[start_t:t_idx + 1]                    # (tail, N, 2)
+
+        for n in np.where(vmask)[0]:
+            tail_xy = np.round(tail_chunk[:, n]).astype(int)      # (tail, 2)
+            # keep only points inside frame to avoid polylines errors
+            tail_xy[:, 0] = np.clip(tail_xy[:, 0], 0, w - 1)
+            tail_xy[:, 1] = np.clip(tail_xy[:, 1], 0, h - 1)
+            cv2.polylines(bgr, [tail_xy.reshape(-1, 1, 2)], False, (0, 200, 255), 2)
+
+        # Draw current points
+        pts_i = np.round(pts_now[vmask]).astype(int)
+        ok = (pts_i[:, 0] >= 0) & (pts_i[:, 0] < w) & (pts_i[:, 1] >= 0) & (pts_i[:, 1] < h)
+        for p in pts_i[ok]:
+            cv2.circle(bgr, tuple(p), 4, (0, 255, 0), -1)
 
         return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+
 
     # ------------------------ UI helpers ----------------------
     def launch_click_ui_and_set_queries(self, first_frame_rgb: np.ndarray) -> bool:

@@ -6,12 +6,20 @@ import numpy as np
 import open3d as o3d
 
 logger = logging.getLogger(__name__)
-# logger.disabled = True
+logger.disabled = False
+
+# Display all logger levels
+logger.setLevel(logging.DEBUG)
+console_handler = logging.StreamHandler()
+console_handler.setLevel(logging.DEBUG)
+formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+console_handler.setFormatter(formatter)
+logger.addHandler(console_handler)
 
 # Minimal, sane defaults
 STABLE_CONFIG: Dict[str, Any] = {
     "voxel_size": 0.003,
-    "icp_threshold": 0.02,
+    "icp_threshold": 0.02, # in meters
     "downsample": True,
     "min_points": 200,
     "min_fitness": 0.3,
@@ -73,11 +81,10 @@ class OnlinePoseTracker:
     ):
         
         # ensure that the maximum correspondence indeces are in the source and the target point clouds respectively
-        breakpoint()
         if raw_corres is not None:
             source_length = np.asarray(source.points).shape[0]
             target_length = np.asarray(target.points).shape[0]
-            if raw_corres[:, 0].max() >= target_length or raw_corres[:, 1].max() >= source_length:
+            if raw_corres[:, 1].max() >= target_length or raw_corres[:, 0].max() >= source_length:
                 logger.warning("Invalid correspondence indices.")
                 return None
 
@@ -86,22 +93,56 @@ class OnlinePoseTracker:
         source.paint_uniform_color([0.0, 1.0, 0.0])  # green
         target.paint_uniform_color([1.0, 0.0, 0.0])  # red
 
+        # paint correspondence points in the source with one color and correspondence points in the target with another and visualize both
+        if raw_corres is not None:
+            source.colors = o3d.utility.Vector3dVector(np.asarray(source.colors))
+            target.colors = o3d.utility.Vector3dVector(np.asarray(target.colors))
+            for src_idx, tgt_idx in raw_corres:
+                logger.debug(f"src_idx: {src_idx}, tgt_idx: {tgt_idx}")
+                source.colors[src_idx] = [0.0, 0.0, 1.0]  # blue
+                target.colors[tgt_idx] = [1.0, 1.0, 0.0]  # yellow
+
+        # store raw centers
+        source_center = source.get_center()
+        target_center = target.get_center()
+
+        # center both point clouds
+        source.translate(-source.get_center())
+        target.translate(-target.get_center())
 
         if raw_corres is not None and len(raw_corres) > 0:
             corres = o3d.utility.Vector2iVector(np.asarray(raw_corres, dtype=np.int32))
             reg = o3d.pipelines.registration.registration_ransac_based_on_correspondence(
                 source, target, corres, self.icp_threshold, self.icp_method
             )
-            return reg
-        # standard point-to-plane ICP
-        return o3d.pipelines.registration.registration_icp(
-            source,
-            target,
-            self.icp_threshold,
-            np.eye(4) if init is None else init,
-            self.icp_method,
-            o3d.pipelines.registration.ICPConvergenceCriteria(max_iteration=30),
-        )
+            # apply inverse translation to align centers
+            R = reg.transformation[:3, :3]
+            t = reg.transformation[:3, 3]
+
+            transformation = np.eye(4)
+            transformation[:3, :3] = R
+            transformation[:3, 3] = t + target_center - R @ source_center
+
+            return reg, transformation
+        else:
+            return None, np.eye(4)
+        # # standard point-to-plane ICP
+        # # apply inverse translation to align centers
+        # print("No correspondences provided, using standard ICP.")
+        # R = reg.transformation[:3, :3]
+        # t = reg.transformation[:3, 3]
+
+        # transformation = np.eye(4)
+        # transformation[:3, :3] = R
+        # transformation[:3, 3] = t + target_center - R @ source_center
+        # return o3d.pipelines.registration.registration_icp(
+        #     source,
+        #     target,
+        #     self.icp_threshold,
+        #     np.eye(4) if init is None else init,
+        #     self.icp_method,
+        #     o3d.pipelines.registration.ICPConvergenceCriteria(max_iteration=30),
+        # ), transformation
 
     def _quality_ok(self, fitness: float, rmse: float, n_src: int, n_tgt: int) -> bool:
         if fitness < self.min_fitness:
@@ -141,7 +182,7 @@ class StaticTargetPoseTracker(OnlinePoseTracker):
 
         if isinstance(target, o3d.geometry.TriangleMesh):
             target = target.sample_points_uniformly(sample_points)
-
+        logger.info(f"preprocessing target with {len(target.points)} points")
         self.target_pcd = self._preprocess(target)
         if not self.target_pcd.has_normals():
             self.target_pcd.estimate_normals(
@@ -170,10 +211,10 @@ class StaticTargetPoseTracker(OnlinePoseTracker):
             return self.current_pose.copy(), pcd_robot, self.target_pcd, metrics
 
         try:
-            print("Raw correspondences before registration:")
-            print(raw_corres)
-            reg = self._register(src, self.target_pcd, raw_corres=raw_corres, init=None)
-            T_src_to_tgt = reg.transformation
+            logger.debug("Raw correspondences before registration:")
+            logger.debug(raw_corres)
+            reg,transformation = self._register(src, self.target_pcd, raw_corres=raw_corres, init=None)
+            T_src_to_tgt = transformation
             fitness = getattr(reg, "fitness", 0.0)
             rmse = getattr(reg, "inlier_rmse", float("inf"))
 
@@ -199,7 +240,6 @@ class StaticTargetPoseTracker(OnlinePoseTracker):
 
         except Exception as e:
             logger.error(f"registration failed: {e}")
-            print(f"registration failed: {e}")
             self.failed_registrations += 1
             metrics = {
                 "success": False,

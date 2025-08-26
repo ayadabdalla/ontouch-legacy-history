@@ -439,9 +439,31 @@ class RobotInteractiveController:
             if self.cotracker.bound_camera is None:
                 self.cotracker.bound_camera = self.active_camera
             if self.active_camera == self.cotracker.bound_camera and self.cotracker.is_active:
-                self.raw_correspondences = self.cotracker.ingest_frame(self.current_color_image)
-                if self.raw_correspondences is not None:
-                    self.raw_correspondences = self.raw_correspondences[0]
+                ret = self.cotracker.ingest_frame(self.current_color_image)
+                if ret is not None:
+                    pred_tracks, pred_visibility = ret  # what _process_step() returns
+                    if pred_tracks is not None and len(pred_tracks) > 0:
+                        # To NumPy once
+                        tracks = pred_tracks[0].detach().cpu().numpy()         # (T, N, 2)
+                        vis = (pred_visibility[0].detach().cpu().numpy()
+                            if pred_visibility is not None else None)       # (T, N) or None
+
+                        t_idx = tracks.shape[0] - 1
+                        pts = tracks[t_idx]                                     # (N, 2) latest frame
+
+                        # Visibility mask (thresholded); if no vis, treat all as visible
+                        if vis is None:
+                            mask = np.ones((pts.shape[0],), dtype=bool)
+                        else:
+                            mask = vis[t_idx] > 0.7
+
+                        # Object dtype with None where invisible (good for “missing” semantics)
+                        out = np.empty(pts.shape, dtype=object)                 # (N, 2)
+                        out[:] = None
+                        out[mask] = pts[mask]
+
+                        self.raw_correspondences = out
+
 
         # Display depth visualization
         if self.depth_data is not None:
@@ -948,6 +970,16 @@ class RobotInteractiveController:
                     self.cotracker.resume()
                 return True
             
+
+
+
+
+
+
+
+
+
+
             if key == ord("y"):  # pick target reference indices
                 try:
                     if not (self.enable_pose_tracker and self.pose_reconstructor):
@@ -967,11 +999,13 @@ class RobotInteractiveController:
                         return True
 
                     self.target_ref_indices = picked
+                    print(f"Picked reference indices: {self.target_ref_indices}")
                     self.pose_reconstructor.set_reference_indices(self.target_ref_indices)
                     print(f"Picked {picked.size} target indices.")
                 except Exception as e:
                     print(f"Reference picking failed: {e}")
                 return True
+
             # Check if robot is moving
             if not self._is_robot_stationary():
                 print("Robot is still moving, please wait...")
@@ -1245,7 +1279,7 @@ def main():
         digit_serials=("D20866","D20955"),
         enable_realsense=False,  # Enable RealSense camerasg
         enable_orbbec=True,  # Enable Orbbec camera
-        enable_online_reconstruction=False,  # Enable online reconstruction
+        enable_online_reconstruction=True,  # Enable online reconstruction
         enable_sam2=True,  # Enable SAM2 segmentation
         enable_force_controller=False,  # Enable force estimation controller
         enable_pose_tracker=True,
