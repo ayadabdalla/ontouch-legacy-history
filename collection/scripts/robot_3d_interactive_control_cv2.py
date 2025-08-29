@@ -14,23 +14,172 @@ import open3d as o3d
 import torch
 
 # repository dependencies
+from RoMa_session.RoMa_session import RoMaSession, norm_to_px
+from cotracker_session.cotracker_session import CoTrackerSession
 from clients.rpc_client import RPCClient
 from camera.realsense_camera import RealSenseCamera
 from camera.orbbec_camera import OrbbecCamera
 from tracker.OnlineObjectReconstructor import OnlineObjectReconstructor
 from tracker.Onlineo3d_viewer import ContinuousO3DViewer
 from tracker.utils import make_o3d_intrinsics
-# from tracker.cotracker import _ensure_cotracker_loaded, _cotracker_reset_session, _cotracker_process_step, _cotracker_draw_overlays, _launch_cotracker_click_ui
 from sam.src.sam2_class import SAM2Segmentator
 
 # device libraries
 from digit_interface import Digit
 
-from cotracker_session.cotracker_session import CoTrackerSession
 # add at top of file with other imports
 from tracker.reference_index_picker import pick_reference_indices_on_geometry
 
+def render_geometry_from_camera(geom,
+                                K, width, height,
+                                T_cam_world,
+                                background=(1, 1, 1, 1)):
+    """
+    Renders color+depth of `geom` from a pinhole camera defined by intrinsics K and extrinsics T_cam_world.
+    Returns: color (H,W,3 uint8 BGR), depth (H,W float32, meters)
+    """
+    # Offscreen renderer
+    renderer = o3d.visualization.rendering.OffscreenRenderer(width, height)
+    scene = renderer.scene
+    # convert background to a 4,1 np nd array
+    background = np.array(background, dtype=float).reshape(4, 1)
+    scene.set_background(color=background)
+    # Lighting/material
+    mtl = o3d.visualization.rendering.MaterialRecord()
+    mtl.shader = "defaultUnlit"
 
+    # Ensure geometry is in a scene geometry type
+    if isinstance(geom, o3d.geometry.PointCloud):
+        # For point clouds, set a point size so it renders densely
+        mtl.point_size = 4.0
+        # color material black 
+        mtl.base_color = (0, 0, 0, 1)
+        scene.add_geometry("target", geom, mtl)
+    elif isinstance(geom, o3d.geometry.TriangleMesh):
+        if not geom.has_vertex_normals():
+            geom.compute_vertex_normals()
+        scene.add_geometry("target", geom, mtl)
+    else:
+        raise TypeError("Unsupported geometry type for rendering.")
+
+    fx, fy, cx, cy = K
+    intrinsics = o3d.camera.PinholeCameraIntrinsic()
+    intrinsics.set_intrinsics(width, height, fx, fy, cx, cy)
+
+    # Open3D expects camera in world coordinates; provide its pose
+    cam = o3d.camera.PinholeCameraParameters()
+    cam.intrinsic = intrinsics
+    cam.extrinsic = np.linalg.inv(T_cam_world)  # Open3D uses world→cam extrinsic
+    renderer.setup_camera(cam.intrinsic, cam.extrinsic)
+
+    # Render
+    color_o3d = renderer.render_to_image()
+    depth_o3d = renderer.render_to_depth_image(z_in_view_space=True)  # meters in world units
+
+    color = np.asarray(color_o3d)[:, :, ::-1].copy()  # to BGR for OpenCV
+    depth = np.asarray(depth_o3d).astype(np.float32)
+
+    return color, depth
+
+def pick_pixels_with_opencv(color_bgr, window_name="Pick target points: click to add, 'u' undo, 'q' done, 'c' clear"):
+    """
+    Shows the color image and lets the user pick pixels.
+    Returns: list of (u, v) integer pixel coords.
+    """
+    picks = []
+    disp = color_bgr.copy()
+
+    def redraw():
+        vis = color_bgr.copy()
+        for i, (u, v) in enumerate(picks):
+            cv2.circle(vis, (u, v), 4, (0, 0, 255), -1)
+            cv2.putText(vis, f"{i}", (u+5, v-5), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0,0,0), 2, cv2.LINE_AA)
+            cv2.putText(vis, f"{i}", (u+5, v-5), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255,255,255), 1, cv2.LINE_AA)
+        return vis
+
+    def on_mouse(event, x, y, flags, param):
+        if event == cv2.EVENT_LBUTTONDOWN:
+            picks.append((x, y))
+
+    cv2.namedWindow(window_name, cv2.WINDOW_NORMAL | cv2.WINDOW_GUI_EXPANDED)
+    cv2.setMouseCallback(window_name, on_mouse)
+
+    while True:
+        vis = redraw()
+        cv2.imshow(window_name, vis)
+        key = cv2.waitKey(30) & 0xFF
+        if key == ord('q'):
+            break
+        elif key == ord('u'):
+            if picks:
+                picks.pop()
+        elif key == ord('c'):
+            picks.clear()
+
+    cv2.destroyWindow(window_name)
+    return picks
+
+def backproject_pixels_to_3d(pixels, depth, K, T_cam_world):
+    """
+    Given pixel coords and depth image, backproject to 3D world coordinates.
+    Skips pixels with invalid depth (0 or NaN); returns list with None for invalids.
+    """
+    fx, fy, cx, cy = K
+    pts_world = []
+    for (u, v) in pixels:
+        if v < 0 or v >= depth.shape[0] or u < 0 or u >= depth.shape[1]:
+            pts_world.append(None); continue
+        z = float(depth[v, u])
+        if not np.isfinite(z) or z <= 0:
+            pts_world.append(None); continue
+        x = (u - cx) * z / fx # Convert to meters
+        y = (v - cy) * z / fy # Convert to meters
+        pt_cam = np.array([x, y, z, 1.0])
+        pt_world = T_cam_world @ pt_cam
+        pts_world.append(pt_world[:3])
+    return pts_world
+
+def map_points_to_pcd_indices(pts_world, pcd, radius=None):
+    """
+    For each 3D world point, find nearest index in point cloud.
+    Optionally enforce a radius (meters) to reject far matches -> returns None in that case.
+    """
+    # Build KD-tree
+    pcd_tree = o3d.geometry.KDTreeFlann(pcd)
+    indices = []
+    pcd_points = np.asarray(pcd.points)
+    for pt in pts_world:
+        if pt is None:
+            indices.append(None); continue
+        pt = np.asarray(pt, dtype=np.float64)
+        [k, idx, dist2] = pcd_tree.search_knn_vector_3d(pt, 1)
+        if k == 0:
+            indices.append(None); continue
+        if radius is not None and np.sqrt(dist2[0]) > radius:
+            indices.append(None); continue
+        indices.append(idx[0])
+    return indices
+
+def pick_reference_indices_on_image_from_camera(target_pcd,
+                                                K, width, height,
+                                                T_cam_world,
+                                                match_radius=None):
+    """
+    Convenience wrapper: render -> pick pixels -> backproject -> nearest index on PCD.
+    Returns: np.ndarray of selected indices (ints). Invalid picks are dropped with a warning.
+    """
+    color, depth = render_geometry_from_camera(target_pcd, K, width, height, T_cam_world)
+    pixels = pick_pixels_with_opencv(color)
+    pts_world = backproject_pixels_to_3d(pixels, depth, K, T_cam_world)
+    idxs = map_points_to_pcd_indices(pts_world, target_pcd, radius=match_radius)
+
+    # Filter invalids
+    valid = [i for i in idxs if i is not None]
+    if len(valid) < len(idxs):
+        print(f"Warning: {len(idxs) - len(valid)} picks were invalid (no depth / no nearby 3D point).")
+    if not valid:
+        return np.array([], dtype=np.int64)
+    return np.array(valid, dtype=np.int64)
 
 class RobotInteractiveController:
     """
@@ -79,6 +228,7 @@ class RobotInteractiveController:
         """
         self.cfg = OmegaConf.load(cfg_path) if cfg_path else OmegaConf.create()
 
+        # feature toggles
         self.enable_pose_tracker = enable_pose_tracker
         self.enable_recording = enable_recording
         self.enable_realsense = enable_realsense
@@ -93,7 +243,6 @@ class RobotInteractiveController:
         self.camera_extrinsics: Dict[str, np.ndarray] = {}
 
         # algorithms and models
-        self.window_size = window_size
         self.sam2_model_cfg = sam2_model_cfg
         self.sam2_checkpoint = sam2_checkpoint
         self.sam2_segmentators: Dict[str, SAM2Segmentator] = {}
@@ -135,16 +284,23 @@ class RobotInteractiveController:
         )
         self.cotracker_key_window = "Click points (ENTER=start, BACKSPACE=undo)"
         self.cotracker_checkpoint: str | None = None # set via config or None => torch.hub
-        self.cotracker = CoTrackerSession(
-            checkpoint=self.cotracker_checkpoint,
-            device=self.cotracker_device,
-            step=self.cfg.cotracker_cfg.step,
-            click_window_title=self.cotracker_key_window,
-        )
+        self.cotracker : CoTrackerSession | None = None
         self.tracking_mode: bool = False            # toggle with 'c'
         self.display_image_tracker: Optional[np.ndarray] = None
         self.tracker_active: bool = False           # running/pause
         self.object_observation_keypoints: List[List[Tuple[int, int]]] = []  # Store raw correspondences from CoTracker
+
+        # --- RoMa (pairwise) state ---
+        self.roma: RoMaSession | None = None
+        self.roma_imgA_src: Optional[str] = None   # "orbbec" | "rs_D435" | "rs_D405"
+        self.roma_imgB_src: Optional[str] = None
+        self.roma_queries_px: Optional[List[Tuple[int,int]]] = None
+        self.roma_certainty_thresh: float = 0.3
+        self.roma_window_title: str = "RoMa A|B Matches (q/ESC to close)"
+        self.roma_viz: Optional[np.ndarray] = None
+
+        
+        # 3D tracking
         self.target_ref_indices: Optional[np.ndarray] = None
 
 
@@ -154,6 +310,7 @@ class RobotInteractiveController:
         self.camera_depth_data_scale: Dict[str, float] = {}
 
         # Visualization windows
+        self.window_size = window_size
         self.main_window = "Robot Interactive Controller"
         self.depth_window = "Depth View"
         self.segmentation_window = "Segmentation View"
@@ -267,7 +424,7 @@ class RobotInteractiveController:
                 except Exception as e:
                     print(f"Warning: Failed to initialize digit sensor {serial}: {e}")
 
-            # Initialize models and algorithms
+            # Initialize sam2 models
             if self.enable_sam2:
                 from sam.src.sam2_class import SAM2Segmentator
                 cam_list = []
@@ -336,6 +493,24 @@ class RobotInteractiveController:
                     run_model=False,
                 )
             
+            self.cotracker = CoTrackerSession(
+            checkpoint=self.cotracker_checkpoint,
+            device=self.cotracker_device,
+            step=self.cfg.cotracker_cfg.step,
+            click_window_title=self.cotracker_key_window,
+            )
+
+            # Pairwise RoMa matcher (for static A/B matching)
+            self.roma = RoMaSession(
+                device="cuda" if torch.cuda.is_available() else
+                       "mps" if torch.backends.mps.is_available() else "cpu",
+                coarse_res=560,
+                upsample_W=1152,
+                upsample_H=864,
+                certainty_threshold=self.roma_certainty_thresh,
+                click_window_title_A="RoMa: Click points in A (Enter=done, q/Esc=cancel)",
+            )
+
             print("Initialization complete!")
             return True
 
@@ -465,6 +640,8 @@ class RobotInteractiveController:
                     self.pose_reconstructor.intr = intr
                     self.pose_reconstructor.cam2robot = cam2robot
                     self.pose_reconstructor.window_size = self.window_size[cam]
+                if self.object_observation_keypoints is not None and len(self.object_observation_keypoints) > 0:
+                    breakpoint()
                 self.threed_object_poses[cam] = self.pose_reconstructor.update(color, depth, mask, self.object_observation_keypoints,
                                                       depth_scale=1/self.camera_depth_data_scale.get(cam, 1/1000.0))
                 # print(f"Updated pose from {cam}:\n{self.threed_object_poses[cam]}") # TODO:: logging
@@ -949,6 +1126,26 @@ class RobotInteractiveController:
                     cv2.resizeWindow(self.main_window, self.cfg.CAMERA_RESOLUTIONS["rs_D405"][0], self.cfg.CAMERA_RESOLUTIONS["rs_D405"][1])
                 return True
 
+            # -------- RoMa controls --------
+            elif key == ord("4"):
+                self._roma_set_image_from_active('A')
+                return True
+            elif key == ord("5"):
+                self._roma_set_image_from_active('B')
+                return True
+            elif key == ord("6"):
+                ok = self._roma_launch_clicks_and_run()
+                if ok:
+                    self._roma_show_window()
+                return True
+            elif key == ord("7"):
+                self._roma_show_window()
+                return True
+            elif key == ord("8"):
+                self._roma_push_matches_to_tracker()
+                return True
+            # --------------------------------
+
             # Home robot on ESC
             if key == 27:
                 print("ESC pressed, homing robot...")
@@ -981,30 +1178,49 @@ class RobotInteractiveController:
                     self.cotracker.resume()
                 return True
             
-
-
-
-
-
-
-
-
-
-
-            if key == ord("y"):  # pick target reference indices
+            if key == ord("y"):  # pick target reference indices from IMAGE (main camera)
                 try:
                     if not (self.enable_pose_tracker and self.pose_reconstructor):
                         print("Pose reconstructor not available.")
                         return True
-                    # fetch the target geometry from the tracker
+
                     tracker = self.pose_reconstructor.tracker
                     target_geom = getattr(tracker, "target_pcd", None) or getattr(tracker, "target_pcd_raw", None)
                     if target_geom is None:
                         print("No target geometry found on tracker.")
                         return True
+                    if not isinstance(target_geom, o3d.geometry.PointCloud):
+                        print("target geometry must be a PointCloud for index mapping.")
+                        return True
 
-                    print("Open3D: Shift+Click to pick points. Press 'Q' when done.")
-                    picked = pick_reference_indices_on_geometry(target_geom)
+                    # --- Provide your main camera params here ---
+                    # Example placeholders; replace with your real values/sources:
+                    fx, fy, cx, cy = (
+                        self.cfg.CAMERA_INTRINSICS[self.active_camera]["fx"],
+                        self.cfg.CAMERA_INTRINSICS[self.active_camera]["fy"],
+                        self.cfg.CAMERA_INTRINSICS[self.active_camera]["cx"],
+                        self.cfg.CAMERA_INTRINSICS[self.active_camera]["cy"],
+                    )
+                    width, height   = self.window_size[self.active_camera]
+                    
+                    K = (fx, fy, cx, cy)
+
+                    # Compose cam2world from cam2robot and robot2world if needed
+                    T_cam_world = np.eye(4) @ self.camera_extrinsics.get(self.active_camera, np.eye(4)) # similar robot and world frame
+
+                    print("Render: click to pick; press 'q' when done.")
+                    color, depth = render_geometry_from_camera(
+                        target_geom,
+                        K=K, width=width, height=height,
+                        T_cam_world=T_cam_world,
+                    )
+                    picked = pick_reference_indices_on_image_from_camera(
+                        target_pcd=target_geom,
+                        K=K, width=width, height=height,
+                        T_cam_world=T_cam_world,
+                        match_radius=0.01  # meters; tune for your data density
+                    )
+
                     if picked.size == 0:
                         print("No indices picked.")
                         return True
@@ -1013,9 +1229,13 @@ class RobotInteractiveController:
                     print(f"Picked reference indices: {self.target_ref_indices}")
                     self.pose_reconstructor.set_reference_indices(self.target_ref_indices)
                     print(f"Picked {picked.size} target indices.")
+
+                    # set roma image from image
+                    self.roma_set_image_from_image("A",color)
                 except Exception as e:
-                    print(f"Reference picking failed: {e}")
+                    print(f"Reference picking (image-based) failed: {e}")
                 return True
+
 
             # Check if robot is moving
             if not self._is_robot_stationary():
@@ -1280,6 +1500,141 @@ class RobotInteractiveController:
                 pass
 
         print("Cleanup complete")
+    
+    def _roma_set_image_from_active(self, role: str) -> None:
+        """
+        role: 'A' or 'B' – capture the current active camera RGB frame into RoMa image A/B.
+        """
+        if self.current_color_image is None:
+            print("[RoMa] No current color image to set.")
+            return
+        if self.roma is None:
+            print("[RoMa] Not initialized.")
+            return
+
+        img_bgr = cv2.cvtColor(self.current_color_image, cv2.COLOR_RGB2BGR)
+
+        # if mask available mask the image
+        if self.enable_sam2 and self.sam2_segmentators.get(self.active_camera):
+            mask = self.sam2_segmentators[self.active_camera].get_best_mask()
+            if mask is not None:
+                img_bgr = cv2.bitwise_and(img_bgr, img_bgr, mask=mask)
+                # convert all black pixels to white
+                img_bgr[mask == 0] = [255, 255, 255]
+
+        if role.upper() == 'A':
+            self.roma_imgA_src = self.active_camera
+            if self.roma.imgB_bgr is None:
+                # set both to allow immediate side-by-side preview if needed
+                self.roma.set_images(img_bgr, img_bgr)
+            else:
+                self.roma.set_images(img_bgr, self.roma.imgB_bgr)
+            print(f"[RoMa] Set image A from {self.roma_imgA_src}")
+        elif role.upper() == 'B':
+            self.roma_imgB_src = self.active_camera
+            if self.roma.imgA_bgr is None:
+                self.roma.set_images(img_bgr, img_bgr)
+            else:
+                self.roma.set_images(self.roma.imgA_bgr, img_bgr)
+            print(f"[RoMa] Set image B from {self.roma_imgB_src}")
+        else:
+            print("[RoMa] role must be 'A' or 'B'.")
+
+    def roma_set_image_from_image(self, role: str, img_rgb: np.ndarray) -> None:
+        """
+        role: 'A' or 'B' – set the given RGB image into RoMa image A/B.
+        img_rgb: HxWx3 RGB image as numpy array.
+        """
+        if img_rgb is None:
+            print("[RoMa] Given image is None.")
+            return
+        if self.roma is None:
+            print("[RoMa] Not initialized.")
+            return
+
+        img_bgr = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2BGR)
+
+        if role.upper() == 'A':
+            self.roma_imgA_src = "given"
+            if self.roma.imgB_bgr is None:
+                # set both to allow immediate side-by-side preview if needed
+                self.roma.set_images(img_bgr, img_bgr)
+            else:
+                self.roma.set_images(img_bgr, self.roma.imgB_bgr)
+            print(f"[RoMa] Set image A from given image")
+        elif role.upper() == 'B':
+            self.roma_imgB_src = "given"
+            if self.roma.imgA_bgr is None:
+                self.roma.set_images(img_bgr, img_bgr)
+            else:
+                self.roma.set_images(self.roma.imgA_bgr, img_bgr)
+            print(f"[RoMa] Set image B from given image")
+        else:
+            print("[RoMa] role must be 'A' or 'B'.")
+
+    def _roma_launch_clicks_and_run(self) -> bool:
+        """
+        Launch the click UI on image A, run matching, sample B points, and build viz.
+        Returns True if successful.
+        """
+        if self.roma is None or self.roma.imgA_bgr is None or self.roma.imgB_bgr is None:
+            print("[RoMa] Set both images A and B first (keys 4 then 5).")
+            return False
+
+        roma_choice_success, pts = self.roma.launch_click_ui_and_set_queries()
+        if not roma_choice_success:
+            print("[RoMa] Click collection canceled or no points.")
+            return False
+        # Execute RoMa and sample
+        try:
+            res = self.roma.run_full()
+        except Exception as e:
+            print(f"[RoMa] run failed: {e}")
+            return False
+
+        self.roma_viz = res.get('viz', None)
+        self.roma_queries_px = self.roma.queries_px_A.tolist() if self.roma.queries_px_A is not None else None
+        print(f"[RoMa] Matched {0 if res['b_points_px'] is None else len(res['b_points_px'])} points.")
+        return True
+
+    def _roma_show_window(self) -> None:
+        """Show (or refresh) the RoMa side-by-side viz window."""
+        if self.roma_viz is None:
+            print("[RoMa] Nothing to show yet. Run matching (key 6).")
+            return
+        cv2.namedWindow(self.roma_window_title, cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)
+        cv2.imshow(self.roma_window_title, self.roma_viz)
+
+    def _roma_push_matches_to_tracker(self) -> None:
+        """
+        If pose reconstructor is active, push the 2D-2D correspondences to your
+        object_observation_keypoints store for the currently active camera.
+        """
+        if self.roma is None or self.roma.sampled_B_norm is None or self.roma.sampled_cert is None:
+            print("[RoMa] No sampled matches to push.")
+            return
+        if not (self.enable_pose_tracker and self.pose_reconstructor):
+            print("[RoMa] Pose reconstructor not enabled.")
+            return
+
+        # Convert sampled certainties to a simple visibility mask
+        cert = self.roma.sampled_cert.detach().cpu().numpy()
+        H, W = self.roma.H_out, self.roma.W_out
+        b_px = norm_to_px(self.roma.sampled_B_norm, H, W).detach().cpu().numpy().astype(np.int32)        
+
+        vis_mask = cert >= self.roma_certainty_thresh
+        pts = []
+        for i, keep in enumerate(vis_mask):
+            if not keep:
+                pts.append([None, None])
+            else:
+                x, y = int(b_px[i, 0]), int(b_px[i, 1])
+                pts.append([x, y])
+
+        # Store as object_observation_keypoints (your code expects a list of [x,y] or None)
+        self.object_observation_keypoints = pts
+        print(f"[RoMa] Pushed {sum(vis_mask)} / {len(pts)} visible matches to object_observation_keypoints.")
+
 
 def main():
     """Main entry point with example usage."""
@@ -1290,7 +1645,7 @@ def main():
         digit_serials=("D20866","D20955"),
         enable_realsense=False,  # Enable RealSense camerasg
         enable_orbbec=True,  # Enable Orbbec camera
-        enable_online_reconstruction=True,  # Enable online reconstruction
+        enable_online_reconstruction=False,  # Enable online reconstruction
         enable_sam2=True,  # Enable SAM2 segmentation
         enable_force_controller=False,  # Enable force estimation controller
         enable_pose_tracker=True,

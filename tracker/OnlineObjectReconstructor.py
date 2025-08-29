@@ -194,7 +194,9 @@ class OnlineObjectReconstructor:
 
             # Optional pixel → 3D seeding
             if object_observation_keypoints is not None and len(object_observation_keypoints) > 0:
-
+                    # if observation_keypoints is not numpy array, convert
+                    if not isinstance(object_observation_keypoints, np.ndarray):
+                        object_observation_keypoints = np.array(object_observation_keypoints)
                     pts2d, valid_mask = self.build_pts2d_from_corr(object_observation_keypoints, img_w=depth.shape[1], img_h=depth.shape[0])
                     indices, pts_robot, valid, _ = twodpixels_to_pcd_indices(
                         pts2d,
