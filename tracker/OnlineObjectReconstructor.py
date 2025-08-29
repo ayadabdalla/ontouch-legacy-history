@@ -231,7 +231,8 @@ class OnlineObjectReconstructor:
                 metrics.update({k: v for k, v in tracker_metrics.items() if k in ("fitness", "rmse")})
 
             # Viewer (optional)
-            if self.viewer is not None:
+            if self.viewer is not None and metrics["fitness"] > 0.95:
+                print(f"fitness: {metrics['fitness']}")
                 try:
                     # Initialize reference only once when target is first available
                     if (hasattr(self.viewer, "init_reference") and 
@@ -260,6 +261,9 @@ class OnlineObjectReconstructor:
                         
                 except Exception as e:
                     logger.warning(f"Viewer update failed: {e}")
+            else:
+                if self.viewer is not None:
+                    print("Viewer skipped due to low fitness or missing data.", metrics['fitness'])
 
             metrics["success"] = True
 
