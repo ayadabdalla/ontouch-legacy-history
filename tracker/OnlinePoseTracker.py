@@ -22,7 +22,7 @@ STABLE_CONFIG: Dict[str, Any] = {
     "icp_threshold": 0.02, # in meters
     "downsample": True,
     "min_points": 200,
-    "min_fitness": 0.3,
+    "min_fitness": 0.95,
     "max_rmse_multiplier": 2.0,
 }
 
@@ -82,11 +82,11 @@ class OnlinePoseTracker:
         
         # ensure that the maximum correspondence indeces are in the source and the target point clouds respectively
         if raw_corres is not None:
-            source_length = np.asarray(source.points).shape[0]
-            target_length = np.asarray(target.points).shape[0]
-            if raw_corres[:, 1].max() >= target_length or raw_corres[:, 0].max() >= source_length:
-                logger.warning("Invalid correspondence indices.")
-                return None
+                source_length = np.asarray(source.points).shape[0]
+                target_length = np.asarray(target.points).shape[0]
+                if raw_corres[:, 1].max() >= target_length or raw_corres[:, 0].max() >= source_length:
+                    logger.warning("Invalid correspondence indices.")
+                    return None
 
         # visualize correspondences just before the registration to ensure correctness
         # color the source and target point clouds uniformly
@@ -125,24 +125,24 @@ class OnlinePoseTracker:
 
             return reg, transformation
         else:
-            return None, np.eye(4)
-        # # standard point-to-plane ICP
-        # # apply inverse translation to align centers
-        # print("No correspondences provided, using standard ICP.")
-        # R = reg.transformation[:3, :3]
-        # t = reg.transformation[:3, 3]
+            # # standard point-to-plane ICP
+            # # apply inverse translation to align centers
+            # print("No correspondences provided, using standard ICP.")
+            reg = o3d.pipelines.registration.registration_icp(
+                source,
+                target,
+                self.icp_threshold,
+                np.eye(4) if init is None else init,
+                self.icp_method,
+                o3d.pipelines.registration.ICPConvergenceCriteria(max_iteration=100),
+            )
+            R = reg.transformation[:3, :3]
+            t = reg.transformation[:3, 3]
 
-        # transformation = np.eye(4)
-        # transformation[:3, :3] = R
-        # transformation[:3, 3] = t + target_center - R @ source_center
-        # return o3d.pipelines.registration.registration_icp(
-        #     source,
-        #     target,
-        #     self.icp_threshold,
-        #     np.eye(4) if init is None else init,
-        #     self.icp_method,
-        #     o3d.pipelines.registration.ICPConvergenceCriteria(max_iteration=30),
-        # ), transformation
+            transformation = np.eye(4)
+            transformation[:3, :3] = R
+            transformation[:3, 3] = t + target_center - R @ source_center
+            return reg, transformation
 
     def _quality_ok(self, fitness: float, rmse: float, n_src: int, n_tgt: int) -> bool:
         if fitness < self.min_fitness:

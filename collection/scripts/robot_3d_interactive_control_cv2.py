@@ -37,6 +37,10 @@ from sam.src.sam2_class import SAM2Segmentator
 # device libraries
 from digit_interface import Digit
 
+import logging
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
+logger.addHandler(logging.NullHandler())
 
 class RobotInteractiveController:
     """
@@ -280,8 +284,8 @@ class RobotInteractiveController:
             print("Initializing digit sensors...")
             for i, serial in enumerate(self.digit_serials):
                 try:
-                    digit = Digit(serial)
-                    digit.connect()
+                    digit = DigitStream(serial, name=f"digit_{i+1}")
+                    digit._reconnect_with_backoff()
                     self.digit_sensors[f"digit_{i+1}"] = digit
                     print(f"Digit sensor {i+1} ({serial}) connected successfully")
                 except Exception as e:
@@ -502,7 +506,7 @@ class RobotInteractiveController:
                         depth = self.camera_depth_data.get(cam)
                         if color is None or depth is None:
                             continue
-                        mask = self.masks.get(cam)  # TODO
+                        mask = self.masks[cam]  # TODO
                         cam2robot = self.camera_extrinsics.get(cam, np.eye(4))
                         intr = make_o3d_intrinsics(
                             self.cfg.CAMERA_INTRINSICS[cam]["fx"],
@@ -521,6 +525,9 @@ class RobotInteractiveController:
                         #     self.object_observation_keypoints is not None
                         #     and len(self.object_observation_keypoints) > 0
                         # ):
+                        # # TODO:: Debugging point, remove later
+                        
+                        # if mask is not None:
                         #     breakpoint()
                         self.threed_object_poses[cam] = self.pose_reconstructor.update(
                             color,
@@ -528,6 +535,7 @@ class RobotInteractiveController:
                             mask,
                             self.object_observation_keypoints,
                             depth_scale=1 / self.camera_depth_data_scale.get(cam, 1 / 1000.0),
+                            camera_name=cam,
                         )
                         # print(f"Updated pose from {cam}:\n{self.threed_object_poses[cam]}") # TODO:: logging
 
@@ -632,6 +640,10 @@ class RobotInteractiveController:
             cv2.imshow(self.segmentation_window, overlay)
 
     def _overlay_3d_pose_on_image(self, pose, overlay):
+        print(f"Overlaying 3D pose on image for camera {self.active_camera}")
+        print(f"Pose: {pose}")
+        if pose[1]['camera'] != self.active_camera:
+            return overlay
         if pose[0] is not None:
             axis_length = 0.1
             # Apply inverse of cam2robot on the pose
@@ -843,7 +855,7 @@ class RobotInteractiveController:
             # Record digit frames if available
             for i, (key, digit) in enumerate(self.digit_sensors.items()):
                 try:
-                    frame = digit.get_frame()
+                    frame = digit.get_frame_safe()
                     self.recordings[f"digit{i+1}_frames"].append(frame)
                 except Exception as e:
                     print(f"Error getting frame from {key}: {e}")
@@ -856,7 +868,7 @@ class RobotInteractiveController:
         """Display digit sensor frames in separate windows."""
         for i, (key, digit) in enumerate(self.digit_sensors.items()):
             try:
-                frame = digit.get_frame()
+                frame = digit.get_frame_safe()
                 cv2.imshow(f"Digit {i+1}", frame)
             except Exception as e:
                 print(f"Error displaying frame from {key}: {e}")
@@ -1502,14 +1514,158 @@ class RobotInteractiveController:
         print("Cleanup complete")
 
 
+import cv2
+import time
+import hashlib
+import traceback
+
+# Optional: better hotplug detection on Linux
+try:
+    import pyudev
+    HAS_PYUDEV = True
+except Exception:
+    HAS_PYUDEV = False
+
+from digit_interface import DigitHandler, Digit
+
+RECONNECT_BASE_DELAY = 0.5   # seconds
+RECONNECT_MAX_DELAY  = 5.0   # seconds
+STALE_WINDOW_SEC     = 1.0   # if frame content unchanged for this long, treat as stale
+FRAME_NONE_BUDGET    = 5     # tolerate this many None frames before forcing reconnect
+
+def frame_fingerprint(frame):
+    """Cheap hash to detect 'stuck' frames (same bytes repeatedly)."""
+    try:
+        # Assume frame is a numpy array
+        return hashlib.sha1(frame.view(memoryview)).hexdigest()
+    except Exception:
+        try:
+            return hashlib.sha1(frame.tobytes()).hexdigest()
+        except Exception:
+            # last resort: shape + sum
+            import numpy as np
+            return f"{getattr(frame, 'shape', None)}-{np.sum(frame)}"
+
+class DigitStream:
+    def __init__(self, serial: str, name: str):
+        self.serial = serial
+        self.name = name
+        self.d = None
+        self._last_fp = None
+        self._last_change_t = 0.0
+        self._none_budget = FRAME_NONE_BUDGET
+        self._ctx = None
+        if HAS_PYUDEV:
+            try:
+                self._ctx = pyudev.Context()
+            except Exception:
+                self._ctx = None
+        self._reconnect_with_backoff()
+
+    def _connect_first_time(self):
+        self.d = Digit(self.serial)
+        self.d.connect()
+        self._last_fp = None
+        self._last_change_t = time.monotonic()
+        self._none_budget = FRAME_NONE_BUDGET
+        print(f"[{self.name}] Connected.")
+
+    def _usb_device_present(self):
+        """Best-effort check via udev by serial number."""
+        if not self._ctx:
+            return True  # no pyudev; assume maybe present, keep trying
+        for dev in self._ctx.list_devices(subsystem='usb', DEVTYPE='usb_device'):
+            if dev.get('ID_SERIAL_SHORT') == self.serial or dev.get('SERIAL_SHORT') == self.serial:
+                return True
+        return False
+
+    def _reconnect_with_backoff(self):
+        delay = RECONNECT_BASE_DELAY
+        attempt = 1
+        while True:
+            try:
+                if not self._usb_device_present():
+                    # Wait until the device enumerates again
+                    print(f"[{self.name}] Waiting for USB device {self.serial} to reappear…")
+                    time.sleep(0.5)
+                    continue
+
+                # Fresh object is often the only reliable recovery
+                self.d = Digit(self.serial)
+                self.d.connect()
+                self._last_fp = None
+                self._last_change_t = time.monotonic()
+                self._none_budget = FRAME_NONE_BUDGET
+                print(f"[{self.name}] Reconnected after {attempt} attempt(s).")
+                return
+            except Exception as e:
+                print(f"[{self.name}] Reconnect attempt {attempt} failed: {e}")
+                time.sleep(delay)
+                delay = min(delay * 1.8, RECONNECT_MAX_DELAY)
+                attempt += 1
+
+    def get_frame_safe(self):
+        """
+        Try to grab a fresh frame. If the device dropped or is stuck,
+        auto-reconnect and try again once. Returns None if still failing.
+        """
+        try:
+            frame = self.d.get_frame()
+            if frame is None:
+                self._none_budget -= 1
+                if self._none_budget <= 0:
+                    raise RuntimeError("Too many None frames")
+                return None
+            self._none_budget = FRAME_NONE_BUDGET
+
+            # Stale-frame detection
+            fp = frame_fingerprint(frame)
+            now = time.monotonic()
+            if fp != self._last_fp:
+                self._last_fp = fp
+                self._last_change_t = now
+            else:
+                if (now - self._last_change_t) > STALE_WINDOW_SEC:
+                    raise RuntimeError("Stale frame stream (unchanged for window)")
+            return frame
+
+        except Exception:
+            print(f"[{self.name}] Stream error; attempting reconnect…")
+            traceback.print_exc()
+            # Best-effort disconnect
+            try:
+                if hasattr(self.d, "disconnect"):
+                    self.d.disconnect()
+            except Exception:
+                pass
+
+            self._reconnect_with_backoff()
+
+            # one retry after reconnect
+            try:
+                frame = self.d.get_frame()
+                if frame is None:
+                    return None
+                self._last_fp = frame_fingerprint(frame)
+                self._last_change_t = time.monotonic()
+                self._none_budget = FRAME_NONE_BUDGET
+                return frame
+            except Exception:
+                traceback.print_exc()
+                return None
+
 def main():
     """Main entry point with example usage."""
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+    )
     # Create controller with all cameras enabled
     controller = RobotInteractiveController(
         cfg_path="/home/epon04yc/ontouch/collection/config/interactive_controller_cfg.yaml",  # TODO: remove hardcode
         robot_url="http://172.29.4.15:8079/RPC2",
         digit_serials=("D20866", "D20955"),
-        enable_realsense=False,  # Enable RealSense camerasg
+        enable_realsense=True,  # Enable RealSense camerasg
         enable_orbbec=True,  # Enable Orbbec camera
         enable_reconstruction_viewer=True,  # Enable online reconstruction
         enable_sam2=True,  # Enable SAM2 segmentation

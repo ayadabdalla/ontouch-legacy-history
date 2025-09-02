@@ -17,9 +17,9 @@ logger = logging.getLogger(__name__)
 logger.disabled = False
 
 # Display all logger levels
-logger.setLevel(logging.DEBUG)
+logger.setLevel(logging.INFO)
 console_handler = logging.StreamHandler()
-console_handler.setLevel(logging.DEBUG)
+console_handler.setLevel(logging.INFO)
 formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 console_handler.setFormatter(formatter)
 logger.addHandler(console_handler)
@@ -139,6 +139,7 @@ class OnlineObjectReconstructor:
         depth_scale: float = 1000.0,
         depth_trunc: float = 3.0,
         force_update: bool = False,
+        camera_name: str = "unknown"
     ) -> Tuple[np.ndarray, Dict[str, Any]]:
         """
         Run one update step.
@@ -155,6 +156,7 @@ class OnlineObjectReconstructor:
             "processing_time": 0.0,
             "frame_rate": 0.0,
             "point_count": 0,
+            "camera": camera_name,
         }
 
         # Throttle if needed
@@ -222,6 +224,8 @@ class OnlineObjectReconstructor:
                         else:
                             # trivial fallback
                             raw_corres = np.stack([src_idx, np.arange(src_idx.size, dtype=np.int32)], axis=1)
+            else:
+                raw_corres = None
 
             # Track
             pose, source, target, tracker_metrics = self.tracker.update(pcd_robot, raw_corres)
@@ -231,8 +235,8 @@ class OnlineObjectReconstructor:
                 metrics.update({k: v for k, v in tracker_metrics.items() if k in ("fitness", "rmse")})
 
             # Viewer (optional)
-            if self.viewer is not None and metrics["fitness"] > 0.95:
-                print(f"fitness: {metrics['fitness']}")
+            if self.viewer is not None and metrics["fitness"] > 0.95 and metrics["rmse"] < 0.04:
+                print(f"fitness: {metrics['fitness']}, rmse: {metrics['rmse']}", camera_name)
                 try:
                     # Initialize reference only once when target is first available
                     if (hasattr(self.viewer, "init_reference") and 
@@ -263,7 +267,7 @@ class OnlineObjectReconstructor:
                     logger.warning(f"Viewer update failed: {e}")
             else:
                 if self.viewer is not None:
-                    print("Viewer skipped due to low fitness or missing data.", metrics['fitness'])
+                    print("Viewer skipped due to low fitness or missing data.", metrics['fitness'], metrics['rmse'])
 
             metrics["success"] = True
 
@@ -286,6 +290,10 @@ class OnlineObjectReconstructor:
     def get_pose(self) -> np.ndarray:
         """Return current 4x4 pose (copy)."""
         return self.tracker.current_pose.copy()
+
+    def get_camera_name(self) -> str:
+        """Return the name of the active camera."""
+        return self.tracker.camera_name
 
     def get_trajectory(self) -> np.ndarray:
         """Return Nx4x4 trajectory (at least identity)."""
