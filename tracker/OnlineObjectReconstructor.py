@@ -235,7 +235,7 @@ class OnlineObjectReconstructor:
                 metrics.update({k: v for k, v in tracker_metrics.items() if k in ("fitness", "rmse")})
 
             # Viewer (optional)
-            if self.viewer is not None and metrics["fitness"] > 0.95 and metrics["rmse"] < 0.04:
+            if self.viewer is not None and metrics["fitness"] > STABLE_CONFIG["min_fitness"] and metrics["rmse"] < STABLE_CONFIG["max_rmse_multiplier"] * STABLE_CONFIG["icp_threshold"]:
                 print(f"fitness: {metrics['fitness']}, rmse: {metrics['rmse']}", camera_name)
                 try:
                     # Initialize reference only once when target is first available
@@ -267,7 +267,7 @@ class OnlineObjectReconstructor:
                     logger.warning(f"Viewer update failed: {e}")
             else:
                 if self.viewer is not None:
-                    print("Viewer skipped due to low fitness or missing data.", metrics['fitness'], metrics['rmse'])
+                    print("Viewer skipped due to low fitness or missing data.", metrics['point_count'],metrics['fitness'], metrics['rmse'], camera_name)
 
             metrics["success"] = True
 

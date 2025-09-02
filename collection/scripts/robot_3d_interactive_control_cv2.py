@@ -36,6 +36,7 @@ from sam.src.sam2_class import SAM2Segmentator
 
 # device libraries
 from digit_interface import Digit
+from digit_session.digit_session_interface import DigitStream
 
 import logging
 logger = logging.getLogger(__name__)
@@ -520,20 +521,11 @@ class RobotInteractiveController:
                         if self.pose_reconstructor is not None:
                             self.pose_reconstructor.intr = intr
                             self.pose_reconstructor.cam2robot = cam2robot
-                            self.pose_reconstructor.window_size = self.window_size[cam]
-                        # if (
-                        #     self.object_observation_keypoints is not None
-                        #     and len(self.object_observation_keypoints) > 0
-                        # ):
-                        # # TODO:: Debugging point, remove later
-                        
-                        # if mask is not None:
-                        #     breakpoint()
                         self.threed_object_poses[cam] = self.pose_reconstructor.update(
-                            color,
-                            depth,
-                            mask,
-                            self.object_observation_keypoints,
+                                color,
+                                depth,
+                                mask,
+                                self.object_observation_keypoints,
                             depth_scale=1 / self.camera_depth_data_scale.get(cam, 1 / 1000.0),
                             camera_name=cam,
                         )
@@ -640,9 +632,9 @@ class RobotInteractiveController:
             cv2.imshow(self.segmentation_window, overlay)
 
     def _overlay_3d_pose_on_image(self, pose, overlay):
-        print(f"Overlaying 3D pose on image for camera {self.active_camera}")
-        print(f"Pose: {pose}")
+
         if pose[1]['camera'] != self.active_camera:
+            print(f"Camera mismatch: {pose[1]['camera']} != {self.active_camera}")
             return overlay
         if pose[0] is not None:
             axis_length = 0.1
@@ -923,26 +915,35 @@ class RobotInteractiveController:
         if (
             self.segmentation_mode
             and self.enable_sam2
-            and len(self.sam2_segmentators) > 0
+            and len(self.sam2_model_cfg) > 0  # just making sure cfg exists
         ):
             if event == cv2.EVENT_LBUTTONDOWN:
                 print(f"Added foreground point at ({x}, {y})")
-                if self.active_camera not in self.sam2_prompt_points.keys():
-                    self.sam2_prompt_points[self.active_camera] = []
-                self.sam2_prompt_points[self.active_camera].append((x, y))
-                # If not already started, begin streaming segmentation
-                if not hasattr(
-                    self, "sam2_streaming_started"
-                ) or not self.sam2_streaming_started.get(self.active_camera, False):
-                    self.sam2_segmentators[self.active_camera].start_streaming_prompt(
-                        frame=self.current_color_image,  # This must be set in your main loop
-                        points=self.sam2_prompt_points[self.active_camera],
-                        labels=[1],
-                        obj_id=1,
-                    )
-                    self.sam2_streaming_started[self.active_camera] = True
-                    print("Started SAM2 streaming segmentation.")
+
+                # Reset prompt points for this camera on each click
+                self.sam2_prompt_points[self.active_camera] = [(x, y)]
+
+                # Recreate the segmentator each time
+                seg = SAM2Segmentator(
+                    model_cfg=self.sam2_model_cfg,
+                    checkpoint_path=self.sam2_checkpoint,
+                )
+                self.sam2_segmentators[self.active_camera] = seg
+                print(f"SAM2 segmentation reinitialized for camera: {self.active_camera}")
+
+                # Start fresh segmentation streaming
+                self.sam2_segmentators[self.active_camera].start_streaming_prompt(
+                    frame=self.current_color_image,
+                    points=self.sam2_prompt_points[self.active_camera],
+                    labels=[1],
+                    obj_id=1,
+                )
+
+                self.sam2_streaming_started[self.active_camera] = True
+                print("Started SAM2 streaming segmentation.")
                 return
+
+
 
         # Original mouse functionality for point-and-click movement
         if event != cv2.EVENT_LBUTTONDOWN:
@@ -1514,146 +1515,6 @@ class RobotInteractiveController:
         print("Cleanup complete")
 
 
-import cv2
-import time
-import hashlib
-import traceback
-
-# Optional: better hotplug detection on Linux
-try:
-    import pyudev
-    HAS_PYUDEV = True
-except Exception:
-    HAS_PYUDEV = False
-
-from digit_interface import DigitHandler, Digit
-
-RECONNECT_BASE_DELAY = 0.5   # seconds
-RECONNECT_MAX_DELAY  = 5.0   # seconds
-STALE_WINDOW_SEC     = 1.0   # if frame content unchanged for this long, treat as stale
-FRAME_NONE_BUDGET    = 5     # tolerate this many None frames before forcing reconnect
-
-def frame_fingerprint(frame):
-    """Cheap hash to detect 'stuck' frames (same bytes repeatedly)."""
-    try:
-        # Assume frame is a numpy array
-        return hashlib.sha1(frame.view(memoryview)).hexdigest()
-    except Exception:
-        try:
-            return hashlib.sha1(frame.tobytes()).hexdigest()
-        except Exception:
-            # last resort: shape + sum
-            import numpy as np
-            return f"{getattr(frame, 'shape', None)}-{np.sum(frame)}"
-
-class DigitStream:
-    def __init__(self, serial: str, name: str):
-        self.serial = serial
-        self.name = name
-        self.d = None
-        self._last_fp = None
-        self._last_change_t = 0.0
-        self._none_budget = FRAME_NONE_BUDGET
-        self._ctx = None
-        if HAS_PYUDEV:
-            try:
-                self._ctx = pyudev.Context()
-            except Exception:
-                self._ctx = None
-        self._reconnect_with_backoff()
-
-    def _connect_first_time(self):
-        self.d = Digit(self.serial)
-        self.d.connect()
-        self._last_fp = None
-        self._last_change_t = time.monotonic()
-        self._none_budget = FRAME_NONE_BUDGET
-        print(f"[{self.name}] Connected.")
-
-    def _usb_device_present(self):
-        """Best-effort check via udev by serial number."""
-        if not self._ctx:
-            return True  # no pyudev; assume maybe present, keep trying
-        for dev in self._ctx.list_devices(subsystem='usb', DEVTYPE='usb_device'):
-            if dev.get('ID_SERIAL_SHORT') == self.serial or dev.get('SERIAL_SHORT') == self.serial:
-                return True
-        return False
-
-    def _reconnect_with_backoff(self):
-        delay = RECONNECT_BASE_DELAY
-        attempt = 1
-        while True:
-            try:
-                if not self._usb_device_present():
-                    # Wait until the device enumerates again
-                    print(f"[{self.name}] Waiting for USB device {self.serial} to reappear…")
-                    time.sleep(0.5)
-                    continue
-
-                # Fresh object is often the only reliable recovery
-                self.d = Digit(self.serial)
-                self.d.connect()
-                self._last_fp = None
-                self._last_change_t = time.monotonic()
-                self._none_budget = FRAME_NONE_BUDGET
-                print(f"[{self.name}] Reconnected after {attempt} attempt(s).")
-                return
-            except Exception as e:
-                print(f"[{self.name}] Reconnect attempt {attempt} failed: {e}")
-                time.sleep(delay)
-                delay = min(delay * 1.8, RECONNECT_MAX_DELAY)
-                attempt += 1
-
-    def get_frame_safe(self):
-        """
-        Try to grab a fresh frame. If the device dropped or is stuck,
-        auto-reconnect and try again once. Returns None if still failing.
-        """
-        try:
-            frame = self.d.get_frame()
-            if frame is None:
-                self._none_budget -= 1
-                if self._none_budget <= 0:
-                    raise RuntimeError("Too many None frames")
-                return None
-            self._none_budget = FRAME_NONE_BUDGET
-
-            # Stale-frame detection
-            fp = frame_fingerprint(frame)
-            now = time.monotonic()
-            if fp != self._last_fp:
-                self._last_fp = fp
-                self._last_change_t = now
-            else:
-                if (now - self._last_change_t) > STALE_WINDOW_SEC:
-                    raise RuntimeError("Stale frame stream (unchanged for window)")
-            return frame
-
-        except Exception:
-            print(f"[{self.name}] Stream error; attempting reconnect…")
-            traceback.print_exc()
-            # Best-effort disconnect
-            try:
-                if hasattr(self.d, "disconnect"):
-                    self.d.disconnect()
-            except Exception:
-                pass
-
-            self._reconnect_with_backoff()
-
-            # one retry after reconnect
-            try:
-                frame = self.d.get_frame()
-                if frame is None:
-                    return None
-                self._last_fp = frame_fingerprint(frame)
-                self._last_change_t = time.monotonic()
-                self._none_budget = FRAME_NONE_BUDGET
-                return frame
-            except Exception:
-                traceback.print_exc()
-                return None
-
 def main():
     """Main entry point with example usage."""
     logging.basicConfig(
@@ -1673,7 +1534,7 @@ def main():
         enable_3D_pose_tracker=True,
         enable_recording=False,  # Set to True to enable recording
         sam2_checkpoint="/mnt/dataset_drive/ayad/data/phantom-touch/models/sam2/checkpoints/sam2.1_hiera_small.pt",  # Path to SAM2 checkpoint
-        gt_mesh_path="/home/epon04yc/ontouch/data/cad/Print_Leader_SO_ARM100_08k_UP_Prusa_SO_ARM100_08k_2.stl",
+        gt_mesh_path="/home/epon04yc/ontouch/data/cad/Strawberry.stl",
         window_size={
             "orbbec": (1920, 1080),
             "rs_D435": (640, 480),

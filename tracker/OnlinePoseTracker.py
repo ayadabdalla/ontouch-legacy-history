@@ -22,7 +22,7 @@ STABLE_CONFIG: Dict[str, Any] = {
     "icp_threshold": 0.02, # in meters
     "downsample": True,
     "min_points": 200,
-    "min_fitness": 0.95,
+    "min_fitness": 0.65,
     "max_rmse_multiplier": 2.0,
 }
 
@@ -128,11 +128,14 @@ class OnlinePoseTracker:
             # # standard point-to-plane ICP
             # # apply inverse translation to align centers
             # print("No correspondences provided, using standard ICP.")
+            # use only rotation of the current pose
+            init_pose = np.linalg.inv(self.current_pose if init is None else init)
+            init_pose[:3, 3] = 0.0
             reg = o3d.pipelines.registration.registration_icp(
                 source,
                 target,
                 self.icp_threshold,
-                np.eye(4) if init is None else init,
+                init_pose,
                 self.icp_method,
                 o3d.pipelines.registration.ICPConvergenceCriteria(max_iteration=100),
             )
