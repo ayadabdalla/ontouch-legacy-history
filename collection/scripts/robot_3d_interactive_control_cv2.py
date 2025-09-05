@@ -61,7 +61,6 @@ class RobotInteractiveController:
         self,
         cfg_path: str = None,
         robot_url: str = "http://172.29.4.15:8000/RPC2",
-        digit_serials: Tuple[str, str] = ("D20866", "D20955"),
         enable_recording: bool = False,
         window_size: Tuple[int, int] = (1920, 1080),
         enable_realsense: bool = True,
@@ -102,7 +101,7 @@ class RobotInteractiveController:
 
         # devices configurations
         self.robot_url = robot_url
-        self.digit_serials = digit_serials
+        self.digit_serials = self.cfg.DIGIT_SERIALS
         self.camera_extrinsics: Dict[str, np.ndarray] = {}
 
         # algorithms and models
@@ -190,6 +189,7 @@ class RobotInteractiveController:
         # Recording data
         self.recordings = (
             {
+                "reconstructor_output": [],
                 "timestamps": [],
                 "robot_poses": [],
                 "gripper_widths": [],
@@ -507,7 +507,7 @@ class RobotInteractiveController:
                         depth = self.camera_depth_data.get(cam)
                         if color is None or depth is None:
                             continue
-                        mask = self.masks[cam]  # TODO
+                        mask = self.masks.get(cam)
                         cam2robot = self.camera_extrinsics.get(cam, np.eye(4))
                         intr = make_o3d_intrinsics(
                             self.cfg.CAMERA_INTRINSICS[cam]["fx"],
@@ -800,13 +800,19 @@ class RobotInteractiveController:
             self.recordings["gripper_state"].append(self.gripper_state)
             self.recordings["active_camera"].append(self.active_camera)
 
-            # Record segmentation data #TODO:: legacy, replace or remove
+            # Record segmentation data #TODO
             if self.enable_sam2 and self.sam2_segmentators:
+                masks = {}
+                points = {}
                 for cam, segmentator in self.sam2_segmentators.items():
                     best_mask = segmentator.get_best_mask()
-                    self.recordings["segmentation_masks"].append({cam: best_mask})
+                    masks[cam] = best_mask
+                    points[cam] = self.sam2_prompt_points.get(cam, [])
+                self.recordings["segmentation_masks"].append(masks)
+                self.recordings["segmentation_points"].append(points)
             else:
                 self.recordings["segmentation_masks"].append(None)
+                self.recordings["segmentation_points"].append(None)
 
             # Record Orbbec data
             if "orbbec" in self.camera_images:
@@ -1456,7 +1462,7 @@ class RobotInteractiveController:
             else 0
         )
         self.recordings["metadata"]["cameras_used"] = list(self.camera_images.keys())
-        self.recordings["metadata"]["realsense_serials"] = self.REALSENSE_SERIALS
+        self.recordings["metadata"]["realsense_serials"] = self.cfg.REALSENSE_SERIALS
 
         try:
             experiment_dir = "data/recordings/pick_and_place"
@@ -1525,14 +1531,13 @@ def main():
     controller = RobotInteractiveController(
         cfg_path="/home/epon04yc/ontouch/collection/config/interactive_controller_cfg.yaml",  # TODO: remove hardcode
         robot_url="http://172.29.4.15:8079/RPC2",
-        digit_serials=("D20866", "D20955"),
         enable_realsense=True,  # Enable RealSense camerasg
         enable_orbbec=True,  # Enable Orbbec camera
-        enable_reconstruction_viewer=True,  # Enable online reconstruction
+        enable_reconstruction_viewer=False,  # Enable online reconstruction
         enable_sam2=True,  # Enable SAM2 segmentation
         enable_force_controller=False,  # Enable force estimation controller
         enable_3D_pose_tracker=True,
-        enable_recording=False,  # Set to True to enable recording
+        enable_recording=True,  # Set to True to enable recording
         sam2_checkpoint="/mnt/dataset_drive/ayad/data/phantom-touch/models/sam2/checkpoints/sam2.1_hiera_small.pt",  # Path to SAM2 checkpoint
         gt_mesh_path="/home/epon04yc/ontouch/data/cad/Strawberry.stl",
         window_size={
