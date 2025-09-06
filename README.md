@@ -20,3 +20,10 @@
   *Paper:* Higuera, C., Sharma, A., Bodduluri, C. K., Fan, T., Lancaster, P., Kalakrishnan, M., Kaess, M., Boots, B., Lambeta, M., Wu, T., & Mukadam, M. (2024). *Sparsh: Self-supervised touch representations for vision-based tactile sensing*. arXiv:2410.24090.  
   [Project Page](https://sparsh-ssl.github.io/) and [GitHub](https://github.com/facebookresearch/sparsh)
 
+- **DIGIT**: A Novel Design for a Low-Cost Compact High-Resolution Tactile Sensor with Application to In-Hand Manipulation.  
+  *Paper:* Lambeta, M., Chou, P.-W., Tian, S., Yang, B., Maloon, B., Most, V. R., Stroud, D., Santos, R., Byagowi, A., Kammerer, G., Jayaraman, D., & Calandra, R. (2020). *DIGIT: A Novel Design for a Low-Cost Compact High-Resolution Tactile Sensor with Application to In-Hand Manipulation*. IEEE Robotics and Automation Letters (RA-L), 5(3), 3838–3845.  
+  [GitHub](https://github.com/facebookresearch/digit)  
+
+- **Tacto**: Simulation of vision-based tactile sensors.  
+  *Paper:* Wang, S., Lambeta, M., Chou, P.-W., & Calandra, R. (2020). *Tacto: A Fast, Flexible, and Open-source Simulator for High-Resolution Vision-based Tactile Sensors*. arXiv preprint arXiv:2012.08495.  
+  [GitHub](https://github.com/facebookresearch/tacto)  
