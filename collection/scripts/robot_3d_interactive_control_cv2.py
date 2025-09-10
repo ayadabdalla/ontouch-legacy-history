@@ -531,7 +531,7 @@ class RobotInteractiveController:
                             depth_scale=1 / self.camera_depth_data_scale.get(cam, 1 / 1000.0),
                             camera_name=cam,
                         )
-            self.threed_object_poses.append(reconstructor_dict)
+            self.threed_object_poses.append(reconstructor_dict) # Store poses per frame
 
         # --- CoTracker frame ingestion & step ---
         if self.tracking_mode and self.current_color_image is not None:
@@ -571,11 +571,11 @@ class RobotInteractiveController:
                             visibility_mask = vis[t_idx] > 0  # visibility is binary
 
                         # Object dtype with None where invisible (good for “missing” semantics)
-                        out = np.empty(pts.shape, dtype=object)  # (N, 2)
-                        out[:] = None
-                        out[visibility_mask] = pts[visibility_mask]
+                        cotracker_out = np.empty(pts.shape, dtype=object)  # (N, 2)
+                        cotracker_out[:] = None
+                        cotracker_out[visibility_mask] = pts[visibility_mask]
 
-                        self.object_observation_keypoints = out
+                        self.object_observation_keypoints = cotracker_out
                         # --- overlay CoTracker tracks if running ---
                         self.display_image_tracker = self.cotracker.draw_overlays(
                             display_image

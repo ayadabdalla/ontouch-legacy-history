@@ -314,7 +314,7 @@ def main():
     # pick output dir + resolution
     out_dir = os.path.join(recording_root_from_traj(TRAJ_PATH), "cam_renders")
     os.makedirs(out_dir, exist_ok=True)
-    render_w, render_h = 640, 480
+    render_w, render_h = 120, 160
     renderer = mj.Renderer(model, width=render_w, height=render_h)
 
     # try named digit cams first; otherwise fall back to all cameras
@@ -462,10 +462,25 @@ def main():
 
                 # render & save from each camera
                 for cam_id, cam_name in cam_info:
-                    renderer.update_scene(data,camera=cam_name)
-                    img = renderer.render()  # HxWx3 uint8
+                    # ---- RGB ----
+                    renderer.update_scene(data, camera=cam_name)
+                    rgb = renderer.render()  # HxWx3 uint8
                     if frame_idx % save_every == 0:
-                        iio.imwrite(os.path.join(out_dir, f"{cam_name}_{frame_idx:06d}.png"), img)
+                        iio.imwrite(os.path.join(out_dir, f"{cam_name}_{frame_idx:06d}.png"), rgb)
+
+                    # ---- Depth (meters) ----
+                    renderer.enable_depth_rendering()
+                    renderer.update_scene(data, camera=cam_name)
+                    depth_m = renderer.render()   # HxW float32, depth in meters
+                    renderer.disable_depth_rendering()
+
+                    if frame_idx % save_every == 0:
+                        # Option A: Save lossless float (EXR) to preserve meters exactly
+                        iio.imwrite(os.path.join(out_dir, f"{cam_name}_{frame_idx:06d}_depth.exr"), depth_m)
+
+                        # Option B: Save 16-bit PNG in millimeters (good for many toolchains)
+                        depth_mm = np.clip(depth_m * 1000.0, 0, 65535).astype(np.uint16)
+                        iio.imwrite(os.path.join(out_dir, f"{cam_name}_{frame_idx:06d}_depth.png"), depth_mm)
 
                 frame_idx += 1
 
