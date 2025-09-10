@@ -128,9 +128,9 @@ class RobotInteractiveController:
 
         self.gt_mesh_path = gt_mesh_path  # 3D object pose tracking
         self.pose_reconstructor: Optional[OnlineObjectReconstructor] = None
-        self.threed_object_poses: Dict[str, np.ndarray] = (
-            {}
-        )  # Store poses for each camera
+        self.threed_object_poses: List[Dict[str, np.ndarray]] = (
+            []
+        )  # Store poses for each camera as a list of dicts
         self.target_ref_indices: Optional[np.ndarray] = None
 
         self.cotracker_device = (  # --- CoTracker state ---
@@ -192,6 +192,7 @@ class RobotInteractiveController:
                 "reconstructor_output": [],
                 "timestamps": [],
                 "robot_poses": [],
+                "robot_joint_states": [],
                 "gripper_widths": [],
                 "digit1_frames": [],
                 "digit2_frames": [],
@@ -497,6 +498,7 @@ class RobotInteractiveController:
             cv2.imshow(self.depth_window, depth_colormap)
 
         if self.enable_sam2:
+            reconstructor_dict = {}
             for cam, color in self.camera_images.items():
                 seg = self.sam2_segmentators.get(cam)
                 if seg and color is not None:
@@ -521,7 +523,7 @@ class RobotInteractiveController:
                         if self.pose_reconstructor is not None:
                             self.pose_reconstructor.intr = intr
                             self.pose_reconstructor.cam2robot = cam2robot
-                        self.threed_object_poses[cam] = self.pose_reconstructor.update(
+                        reconstructor_dict[cam] = self.pose_reconstructor.update(
                                 color,
                                 depth,
                                 mask,
@@ -529,7 +531,7 @@ class RobotInteractiveController:
                             depth_scale=1 / self.camera_depth_data_scale.get(cam, 1 / 1000.0),
                             camera_name=cam,
                         )
-                        # print(f"Updated pose from {cam}:\n{self.threed_object_poses[cam]}") # TODO:: logging
+            self.threed_object_poses.append(reconstructor_dict)
 
         # --- CoTracker frame ingestion & step ---
         if self.tracking_mode and self.current_color_image is not None:
@@ -586,7 +588,7 @@ class RobotInteractiveController:
             and self.sam2_segmentators[self.active_camera]
         ):
             self._display_segmentation_view(
-                self.threed_object_poses.get(self.active_camera)
+                self.threed_object_poses[-1].get(self.active_camera)
             )
 
         # Display individual camera feeds
@@ -788,11 +790,13 @@ class RobotInteractiveController:
         """Record current frame data from all cameras."""
         try:
             if self.enable_3D_pose_tracker and self.pose_reconstructor:
-                self.recordings["reconstructor_output"].append(
-                self.threed_object_poses)
+                self.recordings["reconstructor_output"] = self.threed_object_poses
             self.recordings["timestamps"].append(time.time())
             self.recordings["robot_poses"].append(
                 self.robot.call("get_pose_matrix")["pose_matrix"]
+            )
+            self.recordings["robot_joint_states"].append(
+                self.robot.call("get_joint_position")["joint_positions"]
             )
             self.recordings["gripper_widths"].append(
                 self.robot.call("get_gripper_width")["gripper_width"]

@@ -600,7 +600,8 @@ def main():
     """Main execution function."""
     # Configuration
     collection_dir = '/home/epon04yc/ontouch/data/recordings/pick_and_place'
-    file_names = os.listdir(collection_dir)
+    file_names = ['recording_1757419218.npz']
+    # file_names = os.listdir(collection_dir)
     print(f"Available files: {file_names}")
     
     # Create and run processor
