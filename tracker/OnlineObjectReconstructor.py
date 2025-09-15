@@ -138,7 +138,7 @@ class OnlineObjectReconstructor:
         *,
         depth_scale: float = 1000.0,
         depth_trunc: float = 3.0,
-        force_update: bool = False,
+        force_update: bool = True,
         camera_name: str = "unknown"
     ) -> Tuple[np.ndarray, Dict[str, Any]]:
         """

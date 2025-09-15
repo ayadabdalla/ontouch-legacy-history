@@ -8,4 +8,5 @@ phantomtouch
 *.raw
 *.npz
 *.mp4
+*.yaml
 data/

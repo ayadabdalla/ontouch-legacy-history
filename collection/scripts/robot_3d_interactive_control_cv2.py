@@ -481,6 +481,8 @@ class RobotInteractiveController:
                             # Update main display if this RealSense is active camera
                             if self.active_camera == name:
                                 self.current_color_image = image.copy()
+                                #convert to BGR for cv2 display
+                                self.current_color_image = cv2.cvtColor(image, cv2.COLOR_RGB2BGR)
                                 # RealSense doesn't provide depth in this setup
                                 self.current_depth_data = self.camera_depth_data[name]
                             break
@@ -616,6 +618,10 @@ class RobotInteractiveController:
         ):
             return
 
+        # Convert image to RGB if active camera is a RealSense (contains 'rs')
+        overlay = self.current_color_image.copy()
+        if "rs" in self.active_camera:
+            overlay = cv2.cvtColor(overlay, cv2.COLOR_RGB2BGR)
         # Only display overlay if streaming is active
         if hasattr(self, "sam2_streaming_started") and self.sam2_streaming_started.get(
             self.active_camera, False

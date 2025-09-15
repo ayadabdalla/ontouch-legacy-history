@@ -354,7 +354,6 @@ def main():
     logging.info("Loading reconstructor poses: %s", RECON_PATH)
     try:
         recon = np.load(RECON_PATH, allow_pickle=True)
-        recon = recon[-1]
         poses = []
         for i in range(len(recon)):
             entry = recon[i]

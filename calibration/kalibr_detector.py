@@ -441,7 +441,7 @@ class KalibrCalibrationSystem:
 
         # Construct camera matrix from fx, fy, cx and cy
         # Initialize camera stream
-        self.camera.initialize_stream(self.args.serial,cfg=self.args, expose=False)
+        self.camera.initialize_stream(self.args.serial,cfg=self.args, expose=True)
         intrinsic_matrix = self.camera.get_intrinsics()
         self.camera_matrix = np.array(
             [[intrinsic_matrix['fx'], 0, intrinsic_matrix['ppx']], 
