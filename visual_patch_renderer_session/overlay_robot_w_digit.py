@@ -38,36 +38,8 @@ def main():
     data.qvel[:] = 0.0
     mj.mj_forward(model, data)
 
-    # ----- camera rendering setup -----
-    # pick output dir + resolution
-    out_dir = os.path.join(recording_root_from_traj(cfg.TRAJ_PATH), "cam_renders")
-    os.makedirs(out_dir, exist_ok=True)
-    render_w, render_h = cfg.RENDER_W, cfg.RENDER_H
-    renderer = mj.Renderer(model, width=render_w, height=render_h)
-
-    # try named digit cams first; otherwise fall back to all cameras
-    preferred = ["cam_left_digit", "cam_right_digit"]
-    cam_info = []
-    for name in preferred:
-        cid = mj.mj_name2id(model, mj.mjtObj.mjOBJ_CAMERA, name)
-        if cid >= 0:
-            cam_info.append((cid, name))
-
-    if not cam_info:
-        # enumerate all cameras if the preferred ones aren't present
-        for cid in range(model.ncam):
-            name = mj.mj_id2name(model, mj.mjtObj.mjOBJ_CAMERA, cid) or f"cam_{cid}"
-            cam_info.append((cid, name))
-        logging.info("Using all cameras: %s", [n for _, n in cam_info])
-    else:
-        logging.info("Using cameras: %s", [n for _, n in cam_info])
-
-    frame_idx = 0
-    save_every = 1   # save every Nth frame
-
-
     # Load gripper widths -> command
-    widths = load_gripper_width_series(cfg.RECORDING_PATH)
+    widths = load_gripper_width_series(cfg.TRAJ_PATH)
     act_id = find_gripper_actuator(model)
     if widths is not None and act_id is not None:
         lo, hi = detect_ctrl_range(model, act_id)
@@ -105,8 +77,43 @@ def main():
 
     strawberry = find_strawberry_body(model)
 
-    frame_dt = 1.0 / cfg.TRAJ_RATE_HZ
-    logging.info("Playback at %.3f Hz (%.3f s/frame).", cfg.TRAJ_RATE_HZ, frame_dt)
+    # Set up renderer & output folder
+    out_dir = os.path.join(recording_root_from_traj(cfg.TRAJ_PATH), "cam_renders")
+    os.makedirs(out_dir, exist_ok=True)
+    render_w, render_h = cfg.RENDER_W, cfg.RENDER_H
+    renderer = mj.Renderer(model, width=render_w, height=render_h)
+    cameras = ["cam_left_digit", "cam_right_digit"]
+    cam_info = []
+    for name in cameras:
+        cid = mj.mj_name2id(model, mj.mjtObj.mjOBJ_CAMERA, name)
+        if cid >= 0:
+            cam_info.append((cid, name))
+    if not cam_info:
+        logging.warning("No named digit cameras found, will not render digit views.")
+    else:
+        logging.info("Using cameras: %s", [n for _, n in cam_info])
+
+    # load timestamps if available
+    TIMESTAMPS_PATH = os.path.join(recording_root_from_traj(cfg.TRAJ_PATH),"timestamps/timestamps.npy")
+    if TIMESTAMPS_PATH and os.path.isfile(TIMESTAMPS_PATH):
+        logging.info("Loading timestamps: %s", TIMESTAMPS_PATH)
+        ts = np.load(TIMESTAMPS_PATH)
+        if len(ts) >= 2:
+            diffs = np.diff(ts)
+            median_dt = np.median(diffs)
+            if median_dt > 1e-6:
+                frame_dt = float(median_dt)
+                logging.info("Using timestamps with median Δt = %.6f s (%.3f Hz).", frame_dt, 1.0/frame_dt)
+            else:
+                logging.ERROR("Timestamps appear constant")
+        else:
+            logging.ERROR("Not enough timestamps, size=%d", len(ts))
+    else:
+        logging.ERROR("No timestamps found, file: %s", TIMESTAMPS_PATH)
+        
+    # ----- frame loop -----
+    frame_idx = 0
+    save_every = 1   # save every Nth frame
 
     with launch_passive(model, data) as viewer:
         start = time.time()
