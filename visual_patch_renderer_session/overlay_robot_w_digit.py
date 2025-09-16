@@ -12,7 +12,7 @@ from gripper_renderer_utils import (
                                    find_gripper_actuator,
                                    detect_ctrl_range,
                                    width_to_ctrl)
-from camera_renderer_utils import parse_orbbec_pose
+from visual_patch_renderer_session.camera_3d_pose_renderer_utils import best_pose_by_fitness, load_recon_poses, parse_orbbec_pose, series_is_fully_valid
 from object_renderer_utils import find_strawberry_body
 from file_readers_utils import recording_root_from_traj
 from omegaconf import OmegaConf
@@ -52,30 +52,14 @@ def main():
 
     # Load reconstructor poses (optional strawberry)
     logging.info("Loading reconstructor poses: %s", cfg.RECON_PATH)
-    try:
-        recon = np.load(cfg.RECON_PATH, allow_pickle=True)
-        poses = []
-        for i in range(len(recon)):
-            entry = recon[i]
-            payload = entry.get(cfg.RECON_KEY, None) if isinstance(entry, dict) else None
-            if payload is None:
-                poses.append((None, None)); continue
-            p, q = parse_orbbec_pose(payload, cfg.CAMERA_TO_WORLD)
-            poses.append((p, q))
-        Tr = len(poses)
-        logging.info("Loaded %d strawberry poses (key='%s').", Tr, cfg.RECON_KEY)
-        if Tr > 1:
-            valid = np.array([p is not None for p, q in poses], dtype=bool)
-            samps = [poses[i][0] for i in range(min(Tr, len(poses))) if valid[i]]
-            if len(samps) >= 2:
-                diffs = [np.linalg.norm(samps[i] - samps[i-1]) for i in range(1, len(samps))]
-                if np.max(diffs) < 1e-6:
-                    logging.warning("Strawberry poses appear constant across frames (max Δpos < 1e-6).")
-    except Exception as e:
-        logging.warning("Failed to load reconstructor poses: %s", e)
-        poses, Tr = [], 0
-
     strawberry = find_strawberry_body(model)
+
+    RECON_KEYS = list(getattr(cfg, "RECON_KEYS", ["orbbec", "rs_D405", "rs_D435"]))
+    ROLLOUT_POLICY = str(getattr(cfg, "ROLLOUT_POLICY", "ALL_FULL")).upper()
+
+    logging.info("Loading reconstructor poses: %s", cfg.RECON_PATH)
+    poses_by_key, Tr = load_recon_poses(cfg.RECON_PATH, RECON_KEYS, cfg.CAMERA_TO_WORLD)
+
 
     # Set up renderer & output folder
     out_dir = os.path.join(recording_root_from_traj(cfg.TRAJ_PATH), "cam_renders")
@@ -95,6 +79,7 @@ def main():
 
     # load timestamps if available
     TIMESTAMPS_PATH = os.path.join(recording_root_from_traj(cfg.TRAJ_PATH),"timestamps/timestamps.npy")
+    frame_dt = None
     if TIMESTAMPS_PATH and os.path.isfile(TIMESTAMPS_PATH):
         logging.info("Loading timestamps: %s", TIMESTAMPS_PATH)
         ts = np.load(TIMESTAMPS_PATH)
@@ -105,11 +90,27 @@ def main():
                 frame_dt = float(median_dt)
                 logging.info("Using timestamps with median Δt = %.6f s (%.3f Hz).", frame_dt, 1.0/frame_dt)
             else:
-                logging.ERROR("Timestamps appear constant")
+                logging.error("Timestamps appear constant; falling back to 30 Hz.")
         else:
-            logging.ERROR("Not enough timestamps, size=%d", len(ts))
+            logging.error("Not enough timestamps, size=%d; falling back to 30 Hz.", len(ts))
     else:
-        logging.ERROR("No timestamps found, file: %s", TIMESTAMPS_PATH)
+        logging.error("No timestamps found, file: %s; falling back to 30 Hz.", TIMESTAMPS_PATH)
+
+    if frame_dt is None:
+        frame_dt = 1.0 / 30.0
+        logging.info("Frame Δt fallback: %.6f s (30.000 Hz).", frame_dt)
+
+    # ---- rollout -> saving toggle ----
+    if ROLLOUT_POLICY == "ALL_FULL":
+        rollout_ready = all(series_is_fully_valid(poses_by_key[k]) for k in RECON_KEYS)
+    elif ROLLOUT_POLICY == "ANY_FULL":
+        rollout_ready = any(series_is_fully_valid(poses_by_key[k]) for k in RECON_KEYS)
+    else:
+        rollout_ready = all(series_is_fully_valid(poses_by_key[k]) for k in RECON_KEYS)  # default
+
+    saving_enabled = bool(rollout_ready)
+    logging.info("Rollout policy=%s | saving_enabled=%s", ROLLOUT_POLICY, saving_enabled)
+
         
     # ----- frame loop -----
     frame_idx = 0
@@ -121,6 +122,7 @@ def main():
         iq = 0
         ir = 0
         ig = 0
+        it = 0  # reconstructor index
         last_log = start
 
         while viewer.is_running():
@@ -129,6 +131,9 @@ def main():
                 iq = (iq + 1) % Tq
                 if Tr > 0: ir = (ir + 1) % Tr
                 if Tg > 0: ig = (ig + 1) % Tg
+                if Tr > 0:
+                    it = (it + 1) % Tr
+
 
                 # arm joints
                 data.qpos[arm_idx] = qrec[iq]
@@ -140,20 +145,20 @@ def main():
                 elif act_id is not None:
                     data.ctrl[act_id] = cfg.GRIPPER_DEFAULT_CMD
 
-                # strawberry pose
-                if strawberry and Tr > 0:
-                    mode, body_id, handle, name = strawberry
-                    pos, quat = poses[ir]
-                    if pos is not None and quat is not None:
+                if strawberry and Tr > 0 and saving_enabled:
+                    chosen_key, p, q, f, meta = best_pose_by_fitness(poses_by_key, RECON_KEYS, it)
+                    if p is not None and q is not None:
+                        mode, body_id, handle, name = strawberry
                         if mode == "mocap":
-                            data.mocap_pos[handle]  = pos
-                            data.mocap_quat[handle] = quat
+                            data.mocap_pos[handle]  = p
+                            data.mocap_quat[handle] = q
                         elif mode == "free":
                             qadr = handle
-                            data.qpos[qadr:qadr+7] = np.array([pos[0],pos[1],pos[2],
-                                                               quat[0],quat[1],quat[2],quat[3]])
+                            data.qpos[qadr:qadr+7] = np.array([p[0], p[1], p[2], q[0], q[1], q[2], q[3]])
 
                 mj.mj_forward(model, data)
+
+
 
                 # after setting arm qpos and strawberry pose each frame:
                 data.qvel[:] = 0.0
@@ -176,15 +181,14 @@ def main():
                     depth_m = renderer.render()   # HxW float32, depth in meters
                     renderer.disable_depth_rendering()
 
-                    if frame_idx % save_every == 0:
-                        # Option A: Save lossless float (EXR) to preserve meters exactly
-                        iio.imwrite(os.path.join(out_dir, f"{cam_name}_{frame_idx:06d}_depth.exr"), depth_m)
-
-                        # Option B: Save 16-bit PNG in millimeters (good for many toolchains)
+                    # >>> gate writes by saving_enabled <<<
+                    if saving_enabled and (frame_idx % save_every == 0):
+                        iio.imwrite(os.path.join(out_dir, f"{cam_name}_{frame_idx:06d}.png"), rgb)
                         depth_mm = np.clip(depth_m * 1000.0, 0, 65535).astype(np.uint16)
                         iio.imwrite(os.path.join(out_dir, f"{cam_name}_{frame_idx:06d}_depth.png"), depth_mm)
 
-                frame_idx += 1
+                if saving_enabled:
+                    frame_idx += 1
 
                 next_tick += frame_dt
 
@@ -192,17 +196,13 @@ def main():
 
             if now - last_log > 1.0:
                 last_log = now
-                jval = float(qrec[iq,0])
-                gval = float(data.ctrl[act_id]) if act_id is not None else float('nan')
-                if strawberry and Tr > 0:
-                    pos, quat = poses[ir]
-                    if pos is not None:
-                        logging.info("Frame q=%+.3f | grip=%.1f | strawberry pos=(%.3f, %.3f, %.3f)",
-                                     jval, gval, pos[0], pos[1], pos[2])
-                    else:
-                        logging.info("Frame q=%+.3f | grip=%.1f | strawberry: missing pose", jval, gval)
-                else:
-                    logging.info("Frame q=%+.3f | grip=%.1f | strawberry: not controlled", jval, gval)
+                k, p_, q_, f_, m_ = best_pose_by_fitness(poses_by_key, RECON_KEYS, it)
+                src = k if k is not None else "None"
+                logging.info("q=%+.3f | grip=%.1f | pose_from=%s | fitness=%s | success=%s | saving=%s",
+                            float(qrec[iq,0]),
+                            float(data.ctrl[act_id]) if act_id is not None else float('nan'),
+                            src, (None if not np.isfinite(f_) else f_), m_.get("success"),
+                            saving_enabled)
 
 if __name__ == "__main__":
     main()
