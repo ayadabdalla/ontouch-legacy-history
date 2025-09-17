@@ -10,3 +10,5 @@ phantomtouch
 *.mp4
 *.yaml
 data/
+*.onnx
+*.pt
