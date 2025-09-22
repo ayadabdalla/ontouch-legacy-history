@@ -12,3 +12,4 @@ phantomtouch
 data/
 *.onnx
 *.pt
+*.code-workspace

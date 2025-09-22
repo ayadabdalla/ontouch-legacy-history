@@ -80,28 +80,6 @@ class OnlinePoseTracker:
         init: Optional[np.ndarray] = None,
     ):
         
-        # ensure that the maximum correspondence indeces are in the source and the target point clouds respectively
-        if raw_corres is not None:
-                source_length = np.asarray(source.points).shape[0]
-                target_length = np.asarray(target.points).shape[0]
-                if raw_corres[:, 1].max() >= target_length or raw_corres[:, 0].max() >= source_length:
-                    logger.warning("Invalid correspondence indices.")
-                    return None
-
-        # visualize correspondences just before the registration to ensure correctness
-        # color the source and target point clouds uniformly
-        source.paint_uniform_color([0.0, 1.0, 0.0])  # green
-        target.paint_uniform_color([1.0, 0.0, 0.0])  # red
-
-        # paint correspondence points in the source with one color and correspondence points in the target with another and visualize both
-        if raw_corres is not None:
-            source.colors = o3d.utility.Vector3dVector(np.asarray(source.colors))
-            target.colors = o3d.utility.Vector3dVector(np.asarray(target.colors))
-            for src_idx, tgt_idx in raw_corres:
-                logger.debug(f"src_idx: {src_idx}, tgt_idx: {tgt_idx}")
-                source.colors[src_idx] = [0.0, 0.0, 1.0]  # blue
-                target.colors[tgt_idx] = [1.0, 1.0, 0.0]  # yellow
-
         # store raw centers
         source_center = source.get_center()
         target_center = target.get_center()
@@ -110,7 +88,15 @@ class OnlinePoseTracker:
         source.translate(-source.get_center())
         target.translate(-target.get_center())
 
-        if raw_corres is not None and len(raw_corres) > 0:
+        # ensure that the maximum correspondence indeces are in the source and the target point clouds respectively
+        if raw_corres is not None:
+            source_length = np.asarray(source.points).shape[0]
+            target_length = np.asarray(target.points).shape[0]
+            if raw_corres[:, 1].max() >= target_length or raw_corres[:, 0].max() >= source_length:
+                logger.warning("Invalid correspondence indices.")
+                return None
+            # if raw_corres[0][1] !=0 and raw_corres[1][1] !=1:
+            #     breakpoint()
             corres = o3d.utility.Vector2iVector(np.asarray(raw_corres, dtype=np.int32))
             reg = o3d.pipelines.registration.registration_ransac_based_on_correspondence(
                 source, target, corres, self.icp_threshold, self.icp_method
@@ -214,8 +200,9 @@ class StaticTargetPoseTracker(OnlinePoseTracker):
             return self.current_pose.copy(), pcd_robot, self.target_pcd, metrics
 
         try:
-            logger.debug("Raw correspondences before registration:")
-            logger.debug(raw_corres)
+            # logger.debug("Raw correspondences before registration:")
+            print(raw_corres,"--- Raw correspondences before registration in tracker ---")
+            # logger.debug(raw_corres)
             reg,transformation = self._register(src, self.target_pcd, raw_corres=raw_corres, init=None)
             T_src_to_tgt = transformation
             fitness = getattr(reg, "fitness", 0.0)
