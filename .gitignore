@@ -13,3 +13,4 @@ data/
 *.onnx
 *.pt
 *.code-workspace
+fr3/

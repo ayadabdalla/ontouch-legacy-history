@@ -6,14 +6,19 @@ import xmlrpc.server
 import rcsss
 from rcsss._core.hw import FR3Config, IKController
 from rcsss.control.fr3_desk import FCI, Desk
-from rcsss.envs.factories import get_urdf_path
 
-#TODO: HARD CODED VALUES
-ROBOT_IP = "192.168.104.1"
-USER = "Abdullah"  # Consider using environment variables for credentials
-PW = '"5MrZ_ve?CK>,L4'
-PORT = 8000
-TCP_TRANSLATION_OFFSET = [0, 0, 0]
+# Load configuration from YAML file using omegaconf
+from omegaconf import OmegaConf
+
+
+config = OmegaConf.load("servers/config/robot_server.yaml")
+ROBOT_IP = config.robot_ip
+USER = config.user
+PW = config.password
+URDF_PATH = config.urdf_path
+PORT = config.port
+TCP_TRANSLATION_OFFSET = config.tcp_translation_offset
+
 
 class RPCServer:
     class RequestHandler(xmlrpc.server.SimpleXMLRPCRequestHandler):
@@ -41,11 +46,7 @@ class RPCServer:
         self._register_rcsss_methods()
 
     def _reinitialize_rcsss(self):
-        # Get URDF path
-        urdf_path = get_urdf_path(
-            urdf_path=None, allow_none_if_not_found=False
-        )
-        ik = rcsss.common.IK(urdf_path)
+        ik = rcsss.common.IK(URDF_PATH)
         robot = rcsss.hw.FR3(ROBOT_IP, ik)
         robot_cfg = FR3Config()
         robot_cfg.controller = IKController.robotics_library
@@ -77,15 +78,9 @@ class RPCServer:
             self.desk = Desk(ROBOT_IP, USER, PW)
             # Initialize FCI
             self.fci = FCI(self.desk, unlock=True, lock_when_done=False)
-            # Get URDF path
-            urdf_path = get_urdf_path(
-            urdf_path=None, allow_none_if_not_found=False
-        )
-
-                        
             # Set resource manager
             self.fci.__enter__()
-            ik = rcsss.common.IK(urdf_path)
+            ik = rcsss.common.IK(URDF_PATH)
             robot = rcsss.hw.FR3(ROBOT_IP, ik)
             if robot is None:
                 raise ValueError("Failed to initialize robot. Check connection and configuration.")
@@ -331,7 +326,7 @@ import sys
 
 if __name__ == "__main__":
     # Create server instance
-    server = RPCServer(host='0.0.0.0', port=8079)
+    server = RPCServer(host='0.0.0.0', port=config.port)
 
     # Define signal handler
     def signal_handler(sig, frame):
