@@ -200,8 +200,6 @@ class StaticTargetPoseTracker(OnlinePoseTracker):
             return self.current_pose.copy(), pcd_robot, self.target_pcd, metrics
 
         try:
-            # logger.debug("Raw correspondences before registration:")
-            print(raw_corres,"--- Raw correspondences before registration in tracker ---")
             # logger.debug(raw_corres)
             reg,transformation = self._register(src, self.target_pcd, raw_corres=raw_corres, init=None)
             T_src_to_tgt = transformation

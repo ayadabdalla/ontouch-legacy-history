@@ -546,16 +546,8 @@ class RobotInteractiveController:
                 and self.cotracker.is_active
             ):
                 ret = self.cotracker.ingest_frame(self.current_color_image)
-                if ret is not None:
+                if ret is not None and not (isinstance(ret, tuple) and all(x is None for x in ret)):
                     pred_tracks, pred_visibility = ret  # what _process_step() returns
-                    if pred_tracks is not None and len(pred_tracks) > 0:
-                        # To NumPy once
-                        tracks = pred_tracks[0].detach().cpu().numpy()  # (T, N, 2)
-                        vis = (
-                            pred_visibility[0].detach().cpu().numpy()
-                            if pred_visibility is not None
-                            else None
-                        )  # (T, N) or None
 
                     # latest frame
                     t_idx = pred_tracks[0].shape[0] - 1
@@ -565,6 +557,7 @@ class RobotInteractiveController:
                         vis_t = pred_visibility[0][t_idx].detach().cpu().numpy().astype(bool)  # (N,)
 
                     # --- build a consistent in-bounds + in-mask index ---
+                    mask = self.masks.get(self.cotracker.bound_camera)
                     H, W = mask.shape  # mask from the active camera
                     x = pts[:, 0]
                     y = pts[:, 1]
@@ -577,7 +570,7 @@ class RobotInteractiveController:
                     yi = y.clip(0, H - 1).astype(int)
 
                     # in-SAM mask
-                    in_sam = mask[yi, xi]
+                    in_sam = mask[yi, xi].astype(bool)   # force boolean mask
 
                     # final selection
                     sel = in_bounds & in_sam
@@ -593,6 +586,8 @@ class RobotInteractiveController:
                     cotracker_out[vis_sel] = pts_sel[vis_sel]
 
                     self.object_observation_keypoints = cotracker_out.tolist()
+                    self.display_image_tracker = self.cotracker.draw_overlays(
+                        self.current_color_image)
 
 
         # Display segmentation view
