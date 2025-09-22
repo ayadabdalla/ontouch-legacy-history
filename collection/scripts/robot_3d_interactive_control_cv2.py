@@ -557,32 +557,43 @@ class RobotInteractiveController:
                             else None
                         )  # (T, N) or None
 
-                        t_idx = tracks.shape[0] - 1
-                        pts = tracks[t_idx]  # (N, 2) latest frame
-                        # check if the points lie in the sam2 mask
-                        for cam, mask in self.masks.items():
-                            if cam == self.active_camera and mask is not None:
-                                pts = pts[
-                                    mask[pts[:, 1].astype(int), pts[:, 0].astype(int)]
-                                ]
-                                break
+                    # latest frame
+                    t_idx = pred_tracks[0].shape[0] - 1
+                    pts = pred_tracks[0][t_idx].detach().cpu().numpy()  # (N, 2)
+                    vis_t = None
+                    if pred_visibility is not None:
+                        vis_t = pred_visibility[0][t_idx].detach().cpu().numpy().astype(bool)  # (N,)
 
-                        # Visibility mask (thresholded); if no vis, treat all as visible
-                        if vis is None:
-                            visibility_mask = np.ones((pts.shape[0],), dtype=bool)
-                        else:
-                            visibility_mask = vis[t_idx] > 0  # visibility is binary
+                    # --- build a consistent in-bounds + in-mask index ---
+                    H, W = mask.shape  # mask from the active camera
+                    x = pts[:, 0]
+                    y = pts[:, 1]
 
-                        # Object dtype with None where invisible (good for “missing” semantics)
-                        cotracker_out = np.empty(pts.shape, dtype=object)  # (N, 2)
-                        cotracker_out[:] = None
-                        cotracker_out[visibility_mask] = pts[visibility_mask]
+                    # in-bounds (before integer indexing)
+                    in_bounds = (x >= 0) & (y >= 0) & (x < W) & (y < H)
 
-                        self.object_observation_keypoints = cotracker_out
-                        # --- overlay CoTracker tracks if running ---
-                        self.display_image_tracker = self.cotracker.draw_overlays(
-                            display_image
-                        )
+                    # integer pixel coords for mask lookup
+                    xi = x.clip(0, W - 1).astype(int)
+                    yi = y.clip(0, H - 1).astype(int)
+
+                    # in-SAM mask
+                    in_sam = mask[yi, xi]
+
+                    # final selection
+                    sel = in_bounds & in_sam
+                    pts_sel = pts[sel]
+                    if vis_t is None:
+                        vis_sel = np.ones((pts_sel.shape[0],), dtype=bool)
+                    else:
+                        vis_sel = vis_t[sel]  # <-- keep alignment with pts_sel
+
+                    # prepare output with None for invisible (only if you truly need None)
+                    cotracker_out = np.empty((pts_sel.shape[0], 2), dtype=object)
+                    cotracker_out[:] = None
+                    cotracker_out[vis_sel] = pts_sel[vis_sel]
+
+                    self.object_observation_keypoints = cotracker_out.tolist()
+
 
         # Display segmentation view
         if (
