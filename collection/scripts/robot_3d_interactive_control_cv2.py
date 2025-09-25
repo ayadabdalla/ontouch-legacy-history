@@ -59,104 +59,73 @@ class RobotInteractiveController:
 
     def __init__(
         self,
-        cfg_path: str = None,
-        robot_url: str = "http://172.29.4.15:8000/RPC2",
-        enable_recording: bool = False,
-        window_size: Tuple[int, int] = (1920, 1080),
-        enable_realsense: bool = True,
-        enable_orbbec: bool = True,
-        enable_sam2: bool = True,
-        enable_force_controller: bool = False,
-        enable_3D_pose_tracker: bool = False,
-        enable_reconstruction_viewer: bool = True,
-        gt_mesh_path: str = None,
+        cfg: OmegaConf,
     ):
         """
         Initialize the robot controller.
 
         Args:
-            robot_url: URL for the robot RPC server
-            digit_serials: Tuple of serial numbers for the two digit sensors
-            enable_recording: Whether to record data during operation
-            window_size: Size of the display window (width, height)
-            enable_realsense: Whether to enable RealSense cameras
-            enable_orbbec: Whether to enable Orbbec camera
-            enable_sam2: Whether to enable SAM2 segmentation
-            sam2_model_cfg: SAM2 model configuration file
-            sam2_checkpoint: Path to SAM2 checkpoint
-            # TODO: continue docstring
+            cfg: Preloaded OmegaConf configuration object
         """
-        self.cfg = OmegaConf.load(cfg_path) if cfg_path else OmegaConf.create()
+        self.cfg = cfg
 
-        # feature toggles
-        self.enable_3D_pose_tracker = enable_3D_pose_tracker
-        self.enable_recording = enable_recording
-        self.enable_realsense = enable_realsense
-        self.enable_orbbec = enable_orbbec
-        self.enable_sam2 = enable_sam2
-        self.enable_force_controller = enable_force_controller
-        self.enable_reconstruction_viewer = enable_reconstruction_viewer
+        # Feature toggles
+        self.enable_3D_pose_tracker = self.cfg.enable_3D_pose_tracker
+        self.enable_recording = self.cfg.enable_recording
+        self.enable_realsense = self.cfg.enable_realsense
+        self.enable_orbbec = self.cfg.enable_orbbec
+        self.enable_sam2 = self.cfg.enable_sam2
+        self.enable_force_controller = self.cfg.enable_force_controller
+        self.enable_reconstruction_viewer = self.cfg.enable_reconstruction_viewer
 
-        # devices configurations
-        self.robot_url = robot_url
+        # Devices configurations
+        self.robot_url = self.cfg.robot_url
         self.digit_serials = self.cfg.DIGIT_SERIALS
         self.camera_extrinsics: Dict[str, np.ndarray] = {}
 
-        # algorithms and models
+        # Algorithms and models
         self.sam2_model_cfg = self.cfg.sam2_cfg.model_cfg
         self.sam2_checkpoint = self.cfg.sam2_cfg.checkpoint
         self.sam2_segmentators: Dict[str, SAM2Segmentator] = {}
-        self.sam2_streaming_started: Dict[str, bool] = (
-            {}
-        )  # Track streaming state per camera
+        self.sam2_streaming_started: Dict[str, bool] = {}
         self.segmentation_mode: bool = False
         self.show_segmentation: bool = False
-        self.sam2_prompt_points: Dict[str, List[Tuple[int, int]]] = (
-            {}
-        )  # Points for SAM2 segmentation
+        self.sam2_prompt_points: Dict[str, List[Tuple[int, int]]] = {}
         self.masks: Dict[str, np.ndarray] = {}
-        self.mask_centroid: Optional[Tuple[int, int]] = (
-            None  # Centroid of the segmentation mask
-        )
+        self.mask_centroid: Optional[Tuple[int, int]] = None
 
-        self._force_queue = queue.Queue()  # sparsh force estimation
+        self._force_queue = queue.Queue()
         self._force_thread = None
         self._force_running = False
         self.force_controller = None
 
-        self.gt_mesh_path = gt_mesh_path  # 3D object pose tracking
+        self.gt_mesh_path = self.cfg.gt_mesh_path
         self.pose_reconstructor: Optional[OnlineObjectReconstructor] = None
-        self.threed_object_poses: List[Dict[str, np.ndarray]] = (
-            []
-        )  # Store poses for each camera as a list of dicts
+        self.threed_object_poses: List[Dict[str, np.ndarray]] = []
         self.target_ref_indices: Optional[np.ndarray] = None
 
-        self.cotracker_device = (  # --- CoTracker state ---
+        self.cotracker_device = (
             "cuda"
             if torch.cuda.is_available()
             else "mps" if torch.backends.mps.is_available() else "cpu"
         )
         self.cotracker_key_window = "Click points (ENTER=start, BACKSPACE=undo)"
-        self.cotracker_checkpoint: str | None = (
-            None  # set via config or None => torch.hub
-        )
+        self.cotracker_checkpoint: str | None = None
         self.cotracker: CoTrackerSession | None = None
-        self.tracking_mode: bool = False  # toggle with 'c'
+        self.tracking_mode: bool = False
         self.display_image_tracker: Optional[np.ndarray] = None
-        self.tracker_active: bool = False  # running/pause
-        self.object_observation_keypoints: List[List[Tuple[int, int]]] = (
-            []
-        )  # Store raw correspondences from CoTracker
+        self.tracker_active: bool = False
+        self.object_observation_keypoints: List[List[Tuple[int, int]]] = []
 
         self.roma: RoMaSession | None = None
-        self.roma_imgA_src: Optional[str] = None  # "orbbec" | "rs_D435" | "rs_D405"
+        self.roma_imgA_src: Optional[str] = None
         self.roma_imgB_src: Optional[str] = None
         self.roma_queries_px: Optional[List[Tuple[int, int]]] = None
         self.roma_certainty_thresh: float = 0.3
         self.roma_window_title: str = "RoMa A|B Matches (q/ESC to close)"
         self.roma_viz: Optional[np.ndarray] = None
 
-        # devices
+        # Devices
         self.robot: Optional[RPCClient] = None
         self.digit_sensors: Dict[str, Digit] = {}
         self.realsense_cameras: Dict[str, RealSenseCamera] = {}
@@ -167,7 +136,7 @@ class RobotInteractiveController:
         self.gripper_state: bool = True
         self.running: bool = False
         self.current_color_image: Optional[np.ndarray] = None
-        self.active_camera: str = "orbbec"  # Default active camera for mouse control
+        self.active_camera: str = "orbbec"
 
         # Camera images
         self.camera_images: Dict[str, np.ndarray] = {}
@@ -175,7 +144,6 @@ class RobotInteractiveController:
         self.camera_depth_data_scale: Dict[str, float] = {}
 
         # Visualization windows
-        self.window_size = window_size
         self.main_window = "Robot Interactive Controller"
         self.depth_window = "Depth View"
         self.segmentation_window = "Segmentation View"
@@ -208,7 +176,7 @@ class RobotInteractiveController:
                 "segmentation_points": [],
                 "metadata": {},
             }
-            if enable_recording
+            if self.enable_recording
             else None
         )
 
@@ -329,7 +297,7 @@ class RobotInteractiveController:
 
                 # Build Open3D intrinsics for the active camera
                 cam_int = self.cfg.CAMERA_INTRINSICS[self.active_camera]
-                width, height = self.window_size[self.active_camera]
+                width, height = self.CAMERA_RESOLUTIONS[self.active_camera]
                 intrinsics = make_o3d_intrinsics(
                     cam_int["fx"],
                     cam_int["fy"],
@@ -519,8 +487,8 @@ class RobotInteractiveController:
                             self.cfg.CAMERA_INTRINSICS[cam]["fy"],
                             self.cfg.CAMERA_INTRINSICS[cam]["cx"],
                             self.cfg.CAMERA_INTRINSICS[cam]["cy"],
-                            self.window_size[cam][0],
-                            self.window_size[cam][1],
+                            self.CAMERA_RESOLUTIONS[cam][0],
+                            self.CAMERA_RESOLUTIONS[cam][1],
                         )
                         # Update the pose reconstructor with this camera's data
                         if self.pose_reconstructor is not None:
@@ -907,8 +875,8 @@ class RobotInteractiveController:
         # Resize main windows
         cv2.resizeWindow(
             self.main_window,
-            self.window_size[self.active_camera][0],
-            self.window_size[self.active_camera][1],
+            self.CAMERA_RESOLUTIONS[self.active_camera][0],
+            self.CAMERA_RESOLUTIONS[self.active_camera][1],
         )
         cv2.resizeWindow(self.depth_window, 640, 480)
 
@@ -918,14 +886,14 @@ class RobotInteractiveController:
         # Position windows
         cv2.moveWindow(self.main_window, 0, 0)
         cv2.moveWindow(
-            self.depth_window, self.window_size[self.active_camera][0] + 10, 0
+            self.depth_window, self.CAMERA_RESOLUTIONS[self.active_camera][0] + 10, 0
         )
 
         # Position segmentation window if enabled
         if self.enable_sam2:
             cv2.moveWindow(
                 self.segmentation_window,
-                self.window_size[self.active_camera][0] + 10,
+                self.CAMERA_RESOLUTIONS[self.active_camera][0] + 10,
                 500,
             )
 
@@ -985,8 +953,8 @@ class RobotInteractiveController:
             img_height, img_width = self.current_color_image.shape[:2]
 
             # Convert window coordinates to image coordinates
-            pixel_x = int(x * img_width / self.window_size[self.active_camera][0])
-            pixel_y = int(y * img_height / self.window_size[self.active_camera][1])
+            pixel_x = int(x * img_width / self.CAMERA_RESOLUTIONS[self.active_camera][0])
+            pixel_y = int(y * img_height / self.CAMERA_RESOLUTIONS[self.active_camera][1])
 
             if (
                 pixel_y < 0
@@ -1103,6 +1071,7 @@ class RobotInteractiveController:
                 return True
 
             # -------- RoMa controls --------
+            # TODO: works only when sam is active
             elif key == ord("4"):
                 roma_set_image_from_active(self, "A")
                 return True
@@ -1216,7 +1185,7 @@ class RobotInteractiveController:
                         self.cfg.CAMERA_INTRINSICS[self.active_camera]["cx"],
                         self.cfg.CAMERA_INTRINSICS[self.active_camera]["cy"],
                     )
-                    width, height = self.window_size[self.active_camera]
+                    width, height = self.CAMERA_RESOLUTIONS[self.active_camera]
 
                     K = (fx, fy, cx, cy)
 
@@ -1347,12 +1316,12 @@ class RobotInteractiveController:
                 pixel_x = int(
                     self.mask_centroid[0]
                     * img_width
-                    / self.window_size[self.active_camera][0]
+                    / self.CAMERA_RESOLUTIONS[self.active_camera][0]
                 )
                 pixel_y = int(
                     self.mask_centroid[1]
                     * img_height
-                    / self.window_size[self.active_camera][1]
+                    / self.CAMERA_RESOLUTIONS[self.active_camera][1]
                 )
 
                 if (
@@ -1544,23 +1513,10 @@ def main():
         level=logging.INFO,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
     )
+    cfg = OmegaConf.load("collection/config/interactive_controller_cfg.yaml")
     # Create controller with all cameras enabled
     controller = RobotInteractiveController(
-        cfg_path="/home/epon04yc/ontouch/collection/config/interactive_controller_cfg.yaml",  # TODO: remove hardcode
-        robot_url="http://192.168.0.237:8079/RPC2",
-        enable_realsense=True,  # Enable RealSense camerasg
-        enable_orbbec=True,  # Enable Orbbec camera
-        enable_reconstruction_viewer=False,  # Enable online reconstruction
-        enable_sam2=True,  # Enable SAM2 segmentation
-        enable_force_controller=False,  # Enable force estimation controller
-        enable_3D_pose_tracker=True,
-        enable_recording=True,  # Set to True to enable recording
-        gt_mesh_path="/home/epon04yc/ontouch/data/cad/Strawberry.stl",
-        window_size={
-            "orbbec": (1920, 1080),
-            "rs_D435": (640, 480),
-            "rs_D405": (640, 480),
-        },  # Set window size for each camera
+        cfg=cfg,
     )
     sparsh_cfg = OmegaConf.load("sparsh/config/force_estimation.yaml")
     # Run the controller
