@@ -322,22 +322,11 @@ class RobotInteractiveController:
             )  # Initialize sparsh-based force controller
 
             if self.enable_force_controller:
-                force_controller_parameters = {
-                    "kp_slow": 0.005,
-                    "kp_fast": 8,
-                    "kd": 0.001,
-                    "target_normal_max": 1 * (0.062 + 0.0045),
-                    "target_shear_mean": 1 * (0.03 + 0.0045),
-                    "target_shear_max": 1 * (0.25 + 0.03),
-                    "delta_error_threshold": 0.005,
-                    "delta_shear_error_threshold": 0.03,
-                    "error_threshold": 0.003,
-                }
                 self.force_controller = demo(
                     sparsh_cfg,
                     self.robot,
                     [self.digit_sensors["digit_1"], self.digit_sensors["digit_2"]],
-                    force_controller_parameters,
+                    self.cfg.force_controller_parameters,
                     run_model=False,
                 )
 
