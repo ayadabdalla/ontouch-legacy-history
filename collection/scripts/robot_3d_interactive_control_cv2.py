@@ -297,7 +297,7 @@ class RobotInteractiveController:
 
                 # Build Open3D intrinsics for the active camera
                 cam_int = self.cfg.CAMERA_INTRINSICS[self.active_camera]
-                width, height = self.CAMERA_RESOLUTIONS[self.active_camera]
+                width, height = self.cfg.CAMERA_RESOLUTIONS[self.active_camera]
                 intrinsics = make_o3d_intrinsics(
                     cam_int["fx"],
                     cam_int["fy"],
@@ -487,8 +487,8 @@ class RobotInteractiveController:
                             self.cfg.CAMERA_INTRINSICS[cam]["fy"],
                             self.cfg.CAMERA_INTRINSICS[cam]["cx"],
                             self.cfg.CAMERA_INTRINSICS[cam]["cy"],
-                            self.CAMERA_RESOLUTIONS[cam][0],
-                            self.CAMERA_RESOLUTIONS[cam][1],
+                            self.cfg.CAMERA_RESOLUTIONS[cam][0],
+                            self.cfg.CAMERA_RESOLUTIONS[cam][1],
                         )
                         # Update the pose reconstructor with this camera's data
                         if self.pose_reconstructor is not None:
@@ -875,8 +875,8 @@ class RobotInteractiveController:
         # Resize main windows
         cv2.resizeWindow(
             self.main_window,
-            self.CAMERA_RESOLUTIONS[self.active_camera][0],
-            self.CAMERA_RESOLUTIONS[self.active_camera][1],
+            self.cfg.CAMERA_RESOLUTIONS[self.active_camera][0],
+            self.cfg.CAMERA_RESOLUTIONS[self.active_camera][1],
         )
         cv2.resizeWindow(self.depth_window, 640, 480)
 
@@ -886,14 +886,14 @@ class RobotInteractiveController:
         # Position windows
         cv2.moveWindow(self.main_window, 0, 0)
         cv2.moveWindow(
-            self.depth_window, self.CAMERA_RESOLUTIONS[self.active_camera][0] + 10, 0
+            self.depth_window, self.cfg.CAMERA_RESOLUTIONS[self.active_camera][0] + 10, 0
         )
 
         # Position segmentation window if enabled
         if self.enable_sam2:
             cv2.moveWindow(
                 self.segmentation_window,
-                self.CAMERA_RESOLUTIONS[self.active_camera][0] + 10,
+                self.cfg.CAMERA_RESOLUTIONS[self.active_camera][0] + 10,
                 500,
             )
 
@@ -953,8 +953,8 @@ class RobotInteractiveController:
             img_height, img_width = self.current_color_image.shape[:2]
 
             # Convert window coordinates to image coordinates
-            pixel_x = int(x * img_width / self.CAMERA_RESOLUTIONS[self.active_camera][0])
-            pixel_y = int(y * img_height / self.CAMERA_RESOLUTIONS[self.active_camera][1])
+            pixel_x = int(x * img_width / self.cfg.CAMERA_RESOLUTIONS[self.active_camera][0])
+            pixel_y = int(y * img_height / self.cfg.CAMERA_RESOLUTIONS[self.active_camera][1])
 
             if (
                 pixel_y < 0
@@ -1185,7 +1185,7 @@ class RobotInteractiveController:
                         self.cfg.CAMERA_INTRINSICS[self.active_camera]["cx"],
                         self.cfg.CAMERA_INTRINSICS[self.active_camera]["cy"],
                     )
-                    width, height = self.CAMERA_RESOLUTIONS[self.active_camera]
+                    width, height = self.cfg.CAMERA_RESOLUTIONS[self.active_camera]
 
                     K = (fx, fy, cx, cy)
 
@@ -1316,12 +1316,12 @@ class RobotInteractiveController:
                 pixel_x = int(
                     self.mask_centroid[0]
                     * img_width
-                    / self.CAMERA_RESOLUTIONS[self.active_camera][0]
+                    / self.cfg.CAMERA_RESOLUTIONS[self.active_camera][0]
                 )
                 pixel_y = int(
                     self.mask_centroid[1]
                     * img_height
-                    / self.CAMERA_RESOLUTIONS[self.active_camera][1]
+                    / self.cfg.CAMERA_RESOLUTIONS[self.active_camera][1]
                 )
 
                 if (
