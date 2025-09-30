@@ -1,5 +1,63 @@
 # OnTouch
 
+## Air Tower Server Configuration
+
+1. Connect to the **UTN VPN**.  
+2. Edit your SSH config file using the nano command and add the following:
+
+   Host air_tower  
+     HostName 172.29.4.11  
+     User <your user>  
+     ForwardX11 yes  
+
+3. Connect to the Air Tower server using:
+
+   ssh youruser@air_tower  
+
+---
+
+## Franka Machine Connection Configuration
+
+1. In the same SSH config file, add the following:
+
+   Host frankamachine  
+     HostName 192.168.0.237  
+     User robot4  
+     IdentityFile ~/.ssh/id_rsa  
+     IdentitiesOnly yes  
+     ForwardX11 yes  
+     ForwardX11Trusted yes  
+
+2. To connect to the desktop interface, run:
+
+   ssh -N -f -C -D 1080 robot4@frankamachine  
+
+---
+
+## Virtual Environment Setup
+
+1. Create a virtual environment (example using Python venv):
+
+   python3 -m venv venv  
+   source venv/bin/activate  
+
+2. Before installing dependencies from requirements.txt, install PyTorch with CUDA support:
+
+   pip install --no-cache-dir --force-reinstall \
+       torch torchvision torchaudio \
+       --index-url https://download.pytorch.org/whl/cu121  
+
+3. Then install the remaining dependencies:
+
+   pip install -r requirements.txt  
+
+
+
+
+
+
+
+
 # References
 
 - **Jülg, T., Krack, P., & Walter, F.** (2025, September 4). *Robot Control Stack: A Lightweight Framework for Scalable Robotics Simulation, Experimentation and Learning*. TechRxiv.
