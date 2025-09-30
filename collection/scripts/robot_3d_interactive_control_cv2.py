@@ -1505,7 +1505,12 @@ class RobotInteractiveController:
         self.recordings["metadata"]["realsense_serials"] = self.cfg.REALSENSE_SERIALS
 
         try:
-            experiment_dir = "data/recordings/pick_and_place" #TODO:: come up with a dynamic naming scheme
+            i = 0
+            object_name = "strawberry"  # TODO: make configurable
+            # Find a unique experiment directory
+            while os.path.exists(f"data/recordings/{object_name}_{i}"):
+                i += 1
+            experiment_dir = f"data/recordings/{object_name}_{i}"
             os.makedirs(experiment_dir, exist_ok=True)
             filename = os.path.join(experiment_dir, filename)
             np.savez_compressed(filename, **self.recordings)
