@@ -195,6 +195,20 @@ class RobotInteractiveController:
             "X - Toggle segmentation overlay",
             "Press 'e' to quit",
         ]
+        # --- in __init__ after self.instructions definition ---
+        self.default_control_increment = float(self.cfg.CONTROL_INCREMENT)
+        self.default_rotation_increment = float(self.cfg.ROTATION_INCREMENT)
+        self.default_gripper_increment = float(self.cfg.GRIPPER_INCREMENT)
+
+        # Add hotkey help to the overlay
+        self.instructions += [
+            "",
+            "Step size hotkeys:",
+            "[ / ] - Pos step − / +",
+            "' / ; - Rot step − / +",
+            ", / . - Grip step − / +",
+            "0 - Reset steps to defaults",
+        ]
 
         # Setup signal handler
         signal.signal(signal.SIGINT, self._signal_handler)
@@ -692,13 +706,15 @@ class RobotInteractiveController:
             gripper_width = self.robot.call("get_gripper_width")["gripper_width"]
 
             status_text = [
-                f"Active Camera: {self.active_camera.upper()}",
-                f"Robot Position: [{pose[0][3]:.3f}, {pose[1][3]:.3f}, {pose[2][3]:.3f}]",
-                f"Gripper Width: {gripper_width:.3f}",
-                f"Recording: {'ON' if self.enable_recording else 'OFF'}",
-                f"Segmentation Mode: {'ON' if self.segmentation_mode else 'OFF'}",
-                f"SAM2: {'Available' if (self.enable_sam2 and self.sam2_segmentators[self.active_camera]) else 'Unavailable'}",
+            f"Active Camera: {self.active_camera.upper()}",
+            f"Robot Position: [{pose[0][3]:.3f}, {pose[1][3]:.3f}, {pose[2][3]:.3f}]",
+            f"Gripper Width: {gripper_width:.3f}",
+            f"Recording: {'ON' if self.enable_recording else 'OFF'}",
+            f"Segmentation Mode: {'ON' if self.segmentation_mode else 'OFF'}",
+            f"SAM2: {'Available' if (self.enable_sam2 and self.sam2_segmentators[self.active_camera]) else 'Unavailable'}",
+            f"Step (pos/rot/grip): {self.cfg.CONTROL_INCREMENT:.3f} / {self.cfg.ROTATION_INCREMENT:.3f} / {self.cfg.GRIPPER_INCREMENT:.3f}",
             ]
+
 
             y_offset += 20
             for text in status_text:
@@ -1237,6 +1253,55 @@ class RobotInteractiveController:
             rotation = current_pose[:3, :3]
             current_rotation = R.from_matrix(rotation).as_euler("xyz", degrees=False)
 
+            # ------- Step size adjustment hotkeys -------
+            # sensible bounds (edit to taste)
+            POS_MIN, POS_MAX = 0.001, 0.200     # meters per keypress
+            ROT_MIN, ROT_MAX = 0.010, 0.500     # radians per keypress
+            GRIP_MIN, GRIP_MAX = 0.005, 0.500   # normalized units per keypress
+
+            # Position step: [ / ]
+            if key == ord('['):
+                self.cfg.CONTROL_INCREMENT = max(POS_MIN, self.cfg.CONTROL_INCREMENT - 0.005)
+                print(f"Position step: {self.cfg.CONTROL_INCREMENT:.3f} m")
+                return True
+            elif key == ord(']'):
+                self.cfg.CONTROL_INCREMENT = min(POS_MAX, self.cfg.CONTROL_INCREMENT + 0.005)
+                print(f"Position step: {self.cfg.CONTROL_INCREMENT:.3f} m")
+                return True
+
+            # Rotation step: ' / ;
+            elif key == ord("'"):
+                self.cfg.ROTATION_INCREMENT = max(ROT_MIN, self.cfg.ROTATION_INCREMENT - 0.050)
+                print(f"Rotation step: {self.cfg.ROTATION_INCREMENT:.3f} rad")
+                return True
+            elif key == ord(';'):
+                self.cfg.ROTATION_INCREMENT = min(ROT_MAX, self.cfg.ROTATION_INCREMENT + 0.050)
+                print(f"Rotation step: {self.cfg.ROTATION_INCREMENT:.3f} rad")
+                return True
+
+            # Gripper step: , / .
+            elif key == ord(','):
+                self.cfg.GRIPPER_INCREMENT = max(GRIP_MIN, self.cfg.GRIPPER_INCREMENT - 0.010)
+                print(f"Gripper step: {self.cfg.GRIPPER_INCREMENT:.3f}")
+                return True
+            elif key == ord('.'):
+                self.cfg.GRIPPER_INCREMENT = min(GRIP_MAX, self.cfg.GRIPPER_INCREMENT + 0.010)
+                print(f"Gripper step: {self.cfg.GRIPPER_INCREMENT:.3f}")
+                return True
+
+            # Reset all steps: 0
+            elif key == ord('0'):
+                self.cfg.CONTROL_INCREMENT = self.default_control_increment
+                self.cfg.ROTATION_INCREMENT = self.default_rotation_increment
+                self.cfg.GRIPPER_INCREMENT = self.default_gripper_increment
+                print(
+                    f"Steps reset → pos {self.cfg.CONTROL_INCREMENT:.3f} m, "
+                    f"rot {self.cfg.ROTATION_INCREMENT:.3f} rad, "
+                    f"grip {self.cfg.GRIPPER_INCREMENT:.3f}"
+                )
+                return True
+            # --------------------------------------------
+
             # Handle movement keys
             if key == ord("d"):  # Move +X
                 current_translation[0] += self.cfg.CONTROL_INCREMENT
@@ -1440,7 +1505,7 @@ class RobotInteractiveController:
         self.recordings["metadata"]["realsense_serials"] = self.cfg.REALSENSE_SERIALS
 
         try:
-            experiment_dir = "data/recordings/pick_and_place"
+            experiment_dir = "data/recordings/pick_and_place" #TODO:: come up with a dynamic naming scheme
             os.makedirs(experiment_dir, exist_ok=True)
             filename = os.path.join(experiment_dir, filename)
             np.savez_compressed(filename, **self.recordings)
