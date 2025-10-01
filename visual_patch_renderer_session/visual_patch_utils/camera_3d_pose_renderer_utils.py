@@ -1,5 +1,5 @@
 import numpy as np
-from math_renderer_utils import rmat_to_quat_wxyz
+from visual_patch_renderer_session.visual_patch_utils.math_renderer_utils import rmat_to_quat_wxyz
 import logging
 
 def parse_orbbec_pose(payload, CAMERA_TO_WORLD):
