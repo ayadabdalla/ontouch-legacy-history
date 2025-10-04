@@ -198,16 +198,13 @@ class OnlineObjectReconstructor:
                     # if observation_keypoints is not numpy array, convert
                     if not isinstance(object_observation_keypoints, np.ndarray):
                         object_observation_keypoints = np.array(object_observation_keypoints)
-                    print(object_observation_keypoints,"--- observation keypoints in reconstructor ---")
                     pts2d, valid_mask = self.validpx_from_corr(object_observation_keypoints, img_w=depth.shape[1], img_h=depth.shape[0])
-                    print(pts2d,"--- valid 2d points in reconstructor ---")
                     indices, pts_robot, valid, _ = twodpixels_to_pcd_indices(
                         pts2d,
                         depth=depth, mask=mask, intr=self.intr, cam2robot=self.cam2robot,
                         pcd_robot=pcd_robot, depth_scale=depth_scale, depth_trunc=depth_trunc,
                         radius=0.01,
                     )
-                    print(indices,"--- 3d indices in reconstructor ---")
                     good = (indices >= 0) & valid
                     if np.any(good):
                         src_idx = indices[good].astype(np.int32)
@@ -219,11 +216,9 @@ class OnlineObjectReconstructor:
                             if ref_idx_good.shape[0] == src_idx.shape[0]:
                                 raw_corres = np.stack([src_idx, ref_idx_good], axis=1)
                                 logger.info("Using manually-picked reference indices.")
-                                print(raw_corres,"--- Raw correspondences before registration in reconstructor ---")
                             else:
                                 # fallback to trivial mapping if filtering changed counts
                                 raw_corres = np.stack([src_idx, np.arange(src_idx.size, dtype=np.int32)], axis=1)
-                                logger.warning("Manual reference indices count mismatch after filtering. Using trivial mapping.")
                         else:
                             # trivial fallback
                             raw_corres = np.stack([src_idx, np.arange(src_idx.size, dtype=np.int32)], axis=1) # generate an ascending ordered list of target indices if no manual target indices are provided

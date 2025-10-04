@@ -599,10 +599,17 @@ class DataCollectionProcessor:
 def main():
     """Main execution function."""
     # Configuration
-    collection_dir = '/home/epon04yc/ontouch/data/recordings/pick_and_place'
-    file_names = ['recording_1757419218.npz']
-    # file_names = os.listdir(collection_dir)
-    print(f"Available files: {file_names}")
+    cfg = OmegaConf.load("config/data_analysis.yaml")
+    collection_dir = cfg.collection_dir
+    file_names = os.listdir(collection_dir)
+    # TODO: traverse all experiments in the recordings directory stored in cfg.collection_dir
+    # Include only filenames with no directories created like collection_dir/extracted_{file_name}
+    file_names = [
+        f for f in file_names 
+        if os.path.isfile(os.path.join(collection_dir, f)) and not os.path.isdir(os.path.join(collection_dir, f"extracted_{f.split('.')[0]}"))
+    ]
+    # sort file names
+    file_names.sort()
     
     # Create and run processor
     for file_name in file_names:

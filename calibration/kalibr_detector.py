@@ -441,7 +441,7 @@ class KalibrCalibrationSystem:
 
         # Construct camera matrix from fx, fy, cx and cy
         # Initialize camera stream
-        self.camera.initialize_stream(self.args.serial,cfg=self.args, expose=True)
+        self.camera.initialize_stream(self.args.serial,cfg=self.args, expose=self.args.exposure)
         intrinsic_matrix = self.camera.get_intrinsics()
         self.camera_matrix = np.array(
             [[intrinsic_matrix['fx'], 0, intrinsic_matrix['ppx']], 
@@ -462,7 +462,7 @@ class KalibrCalibrationSystem:
         )
         
         # Initialize robot interface
-        robot_url = "http://172.29.4.15:8079/RPC2" #TODO:: add url to config
+        robot_url = self.args.robot_url
         self.robot_interface = RobotInterface(robot_url)
         
         # Initialize data manager

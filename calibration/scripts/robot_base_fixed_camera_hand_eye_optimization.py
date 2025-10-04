@@ -7,11 +7,13 @@ from utils.transformations import (
     matrix_to_pos_orn,
     pos_orn_to_matrix,
 )
+from omegaconf import OmegaConf
 
 # script configurations
 repository_directory = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 print(f"Repository directory: {repository_directory}")
-camera_name = "realsense_D435" # TODO: get from config file
+cfg = OmegaConf.load(f"{repository_directory}/calibration/conf/camera_extrinsics_optimizer.yaml")
+camera_name = cfg.camera_name
 
 Ts_marker_board_in_camera = []
 Ts_tcp_in_robot = []
@@ -179,11 +181,14 @@ print("Optimization results:")
 print(f"camera in robot base transform:\n{r_T_c}")
 print(f"marker_board in TCP transform:\n{h_T_m}")
 # Save the transforms
+print(f"{repository_directory}/calibration/data/{camera_name}/robotbase_camera_transform_{camera_name}_fr4")
 np.save(
     f"{repository_directory}/calibration/data/{camera_name}/robotbase_camera_transform_{camera_name}_fr4",
     r_T_c,
     allow_pickle=True,
 )
+# print save the file to
+print(f"{repository_directory}/calibration/data/{camera_name}/tcp_marker_board_transform_{camera_name}_fr4")
 np.save(
     f"{repository_directory}/calibration/data/{camera_name}/tcp_marker_board_transform_{camera_name}_fr4",
     h_T_m,
