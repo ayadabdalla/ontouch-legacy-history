@@ -1,4 +1,5 @@
 .ontouch_venv
+.venv
 *__pycache__*
 *.json
 *.txt

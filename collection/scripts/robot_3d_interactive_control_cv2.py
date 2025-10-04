@@ -1039,7 +1039,7 @@ class RobotInteractiveController:
         """Handle keyboard input for robot control. Returns True to continue, False to quit."""
         try:
             # Quit on 'e'
-            if key == ord("e"):
+            if key == ord("0"):
                 return False
 
             # Camera switching
@@ -1536,10 +1536,6 @@ class RobotInteractiveController:
             except Exception as e:
                 print(f"Error enabling guiding mode: {e}")
 
-        # Save recordings if enabled
-        if self.enable_recording:
-            self.save_recordings()
-
         # Clean up Orbbec pipeline
         self.orbbec_camera.stop_stream()
 
@@ -1563,6 +1559,10 @@ class RobotInteractiveController:
             except Exception:
                 pass
 
+        # Save recordings if enabled
+        if self.enable_recording:
+            self.save_recordings()
+            
         print("Cleanup complete")
 
 
