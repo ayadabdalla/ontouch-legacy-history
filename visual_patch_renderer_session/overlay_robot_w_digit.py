@@ -60,7 +60,6 @@ def main():
     logging.info("Loading reconstructor poses: %s", cfg.RECON_PATH)
     poses_by_key, Tr = load_recon_poses(cfg.RECON_PATH, RECON_KEYS, cfg.CAMERA_TO_WORLD)
 
-
     # Set up renderer & output folder
     out_dir = os.path.join(recording_root_from_traj(cfg.TRAJ_PATH), "cam_renders")
     os.makedirs(out_dir, exist_ok=True)
@@ -76,10 +75,24 @@ def main():
         logging.warning("No named digit cameras found, will not render digit views.")
     else:
         logging.info("Using cameras: %s", [n for _, n in cam_info])
+    cam_names = [n for _, n in cam_info]
+
+    # Initialize manifest buffers (for .npz)
+    manifest = {
+        "frame_idx": [],
+        "recon_index": [],
+        "timestamp_s": [],
+        "pose_source": [],
+        "fitness": [],
+        "pose_success": [],
+        "rgb_paths": {name: [] for name in cam_names},
+        "depth_paths": {name: [] for name in cam_names},
+    }
 
     # load timestamps if available
-    TIMESTAMPS_PATH = os.path.join(recording_root_from_traj(cfg.TRAJ_PATH),"timestamps/timestamps.npy")
+    TIMESTAMPS_PATH = os.path.join(recording_root_from_traj(cfg.TRAJ_PATH), "timestamps/timestamps.npy")
     frame_dt = None
+    ts = None  # ensure defined even if timestamps not found
     if TIMESTAMPS_PATH and os.path.isfile(TIMESTAMPS_PATH):
         logging.info("Loading timestamps: %s", TIMESTAMPS_PATH)
         ts = np.load(TIMESTAMPS_PATH)
@@ -111,7 +124,6 @@ def main():
     saving_enabled = bool(rollout_ready)
     logging.info("Rollout policy=%s | saving_enabled=%s", ROLLOUT_POLICY, saving_enabled)
 
-        
     # ----- frame loop -----
     frame_idx = 0
     save_every = 1   # save every Nth frame
@@ -125,6 +137,11 @@ def main():
         it = 0  # reconstructor index
         last_log = start
 
+        # keep last pose info for occasional logs
+        last_pose_source = ""
+        last_fitness_val = np.nan
+        last_pose_success = False
+
         while viewer.is_running():
             now = time.time()
             if now >= next_tick:
@@ -133,7 +150,6 @@ def main():
                 if Tg > 0: ig = (ig + 1) % Tg
                 if Tr > 0:
                     it = (it + 1) % Tr
-
 
                 # arm joints
                 data.qpos[arm_idx] = qrec[iq]
@@ -145,20 +161,30 @@ def main():
                 elif act_id is not None:
                     data.ctrl[act_id] = cfg.GRIPPER_DEFAULT_CMD
 
-                if strawberry and Tr > 0 and saving_enabled:
-                    chosen_key, p, q, f, meta = best_pose_by_fitness(poses_by_key, RECON_KEYS, it)
-                    if p is not None and q is not None:
-                        mode, body_id, handle, name = strawberry
-                        if mode == "mocap":
-                            data.mocap_pos[handle]  = p
-                            data.mocap_quat[handle] = q
-                        elif mode == "free":
-                            qadr = handle
-                            data.qpos[qadr:qadr+7] = np.array([p[0], p[1], p[2], q[0], q[1], q[2], q[3]])
+                # --- Decide pose for this frame (always compute for manifest/logging) ---
+                chosen_key, p_sel, q_sel, f_sel, meta_sel = (None, None, None, None, {})
+                if Tr > 0:
+                    chosen_key, p_sel, q_sel, f_sel, meta_sel = best_pose_by_fitness(poses_by_key, RECON_KEYS, it)
+
+                # Apply pose to sim only if we have a strawberry and plan to save
+                if strawberry and Tr > 0 and saving_enabled and (p_sel is not None and q_sel is not None):
+                    mode, body_id, handle, name = strawberry
+                    if mode == "mocap":
+                        data.mocap_pos[handle]  = p_sel
+                        data.mocap_quat[handle] = q_sel
+                    elif mode == "free":
+                        qadr = handle
+                        data.qpos[qadr:qadr+7] = np.array([p_sel[0], p_sel[1], p_sel[2], q_sel[0], q_sel[1], q_sel[2], q_sel[3]])
+
+                # Normalize fields for manifest/logging
+                pose_source  = chosen_key or ""
+                fitness_val  = float(f_sel) if (f_sel is not None and np.isfinite(f_sel)) else np.nan
+                pose_success = bool(meta_sel.get("success", False))
+                last_pose_source = pose_source
+                last_fitness_val = fitness_val
+                last_pose_success = pose_success
 
                 mj.mj_forward(model, data)
-
-
 
                 # after setting arm qpos and strawberry pose each frame:
                 data.qvel[:] = 0.0
@@ -167,13 +193,14 @@ def main():
                 for _ in range(10):
                     mj.mj_step(model, data)
 
-                # render & save from each camera
-                for cam_id, cam_name in cam_info:
+                # render & (optionally) save from each camera
+                cam_rgb_paths = {}
+                cam_depth_paths = {}
+
+                for _, cam_name in cam_info:
                     # ---- RGB ----
                     renderer.update_scene(data, camera=cam_name)
                     rgb = renderer.render()  # HxWx3 uint8
-                    if frame_idx % save_every == 0:
-                        iio.imwrite(os.path.join(out_dir, f"{cam_name}_{frame_idx:06d}.png"), rgb)
 
                     # ---- Depth (meters) ----
                     renderer.enable_depth_rendering()
@@ -181,13 +208,41 @@ def main():
                     depth_m = renderer.render()   # HxW float32, depth in meters
                     renderer.disable_depth_rendering()
 
-                    # >>> gate writes by saving_enabled <<<
                     if saving_enabled and (frame_idx % save_every == 0):
-                        iio.imwrite(os.path.join(out_dir, f"{cam_name}_{frame_idx:06d}.png"), rgb)
-                        depth_mm = np.clip(depth_m * 1000.0, 0, 65535).astype(np.uint16)
-                        iio.imwrite(os.path.join(out_dir, f"{cam_name}_{frame_idx:06d}_depth.png"), depth_mm)
+                        rgb_path   = os.path.join(out_dir, f"{cam_name}_{frame_idx:06d}.png")
+                        depth_path = os.path.join(out_dir, f"{cam_name}_{frame_idx:06d}_depth.png")
 
-                if saving_enabled:
+                        # Save RGB
+                        iio.imwrite(rgb_path, rgb)
+
+                        # Save depth (uint16 mm)
+                        depth_mm = np.clip(depth_m * 1000.0, 0, 65535).astype(np.uint16)
+                        iio.imwrite(depth_path, depth_mm)
+
+                        cam_rgb_paths[cam_name] = rgb_path
+                        cam_depth_paths[cam_name] = depth_path
+
+                # Append manifest entry once per saved frame
+                if saving_enabled and (frame_idx % save_every == 0):
+                    # Timestamp: prefer sensor ts if available, else wall-clock since start
+                    timestamp = None
+                    if ts is not None and Tr > 0 and 0 <= it < len(ts):
+                        timestamp = float(ts[it])
+                    if timestamp is None:
+                        timestamp = float(now - start)
+
+                    manifest["frame_idx"].append(frame_idx)
+                    manifest["recon_index"].append(it if Tr > 0 else -1)
+                    manifest["timestamp_s"].append(timestamp)
+                    manifest["pose_source"].append(pose_source)
+                    manifest["fitness"].append(fitness_val)
+                    manifest["pose_success"].append(pose_success)
+
+                    # Ensure each camera gets an entry (empty string if that camera wasn't saved)
+                    for cam_name in cam_names:
+                        manifest["rgb_paths"][cam_name].append(cam_rgb_paths.get(cam_name, ""))
+                        manifest["depth_paths"][cam_name].append(cam_depth_paths.get(cam_name, ""))
+
                     frame_idx += 1
 
                 next_tick += frame_dt
@@ -196,17 +251,39 @@ def main():
 
             if now - last_log > 1.0:
                 last_log = now
-                k, p_, q_, f_, m_ = best_pose_by_fitness(poses_by_key, RECON_KEYS, it)
-                src = k if k is not None else "None"
-                logging.info("q=%+.3f | grip=%.1f | pose_from=%s | fitness=%s | success=%s | saving=%s",
-                            float(qrec[iq,0]),
-                            float(data.ctrl[act_id]) if act_id is not None else float('nan'),
-                            src, (None if not np.isfinite(f_) else f_), m_.get("success"),
-                            saving_enabled)
-            #TODO:: break when the trajectory is done, don't loop forever
+                logging.info(
+                    "q=%+.3f | grip=%.1f | pose_from=%s | fitness=%s | success=%s | saving=%s",
+                    float(qrec[iq, 0]),
+                    float(data.ctrl[act_id]) if act_id is not None else float('nan'),
+                    (last_pose_source if last_pose_source else "None"),
+                    (None if not np.isfinite(last_fitness_val) else last_fitness_val),
+                    last_pose_success,
+                    saving_enabled
+                )
+            # TODO:: break when the trajectory is done, don't loop forever
             if iq == Tq - 1:
                 logging.info("End of trajectory reached.")
-                break # end of while viewer.is_running()
+                break  # end of while viewer.is_running()
+
+    # ---- Write manifest to NPZ ----
+    manifest_path = os.path.join(out_dir, "manifest.npz")
+
+    np_manifest = {
+        "frame_idx": np.array(manifest["frame_idx"], dtype=np.int32),
+        "recon_index": np.array(manifest["recon_index"], dtype=np.int32),
+        "timestamp_s": np.array(manifest["timestamp_s"], dtype=np.float64),
+        "pose_source": np.array(manifest["pose_source"]),
+        "fitness": np.array(manifest["fitness"], dtype=np.float32),
+        "pose_success": np.array(manifest["pose_success"], dtype=bool),
+    }
+    # Add camera string arrays as object dtype
+    for cam_name, paths in manifest["rgb_paths"].items():
+        np_manifest[f"rgb_{cam_name}"] = np.array(paths, dtype=object)
+    for cam_name, paths in manifest["depth_paths"].items():
+        np_manifest[f"depth_{cam_name}"] = np.array(paths, dtype=object)
+
+    np.savez_compressed(manifest_path, **np_manifest)
+    logging.info("Saved manifest: %s (frames=%d)", manifest_path, len(manifest["frame_idx"]))
 
 if __name__ == "__main__":
     main()
