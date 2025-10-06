@@ -1506,9 +1506,9 @@ class RobotInteractiveController:
 
         try:
             i = 0
-            object_name = "strawberry"  # TODO: make configurable
+            object_name = "Strawberry"  # TODO: make configurable
             # Find a unique experiment directory
-            while os.path.exists(f"data/recordings/{object_name}_{i}"):
+            while os.path.exists(f"data/{object_name}/{object_name}_{i}"):
                 i += 1
             experiment_dir = f"data/recordings/{object_name}_{i}"
             os.makedirs(experiment_dir, exist_ok=True)
