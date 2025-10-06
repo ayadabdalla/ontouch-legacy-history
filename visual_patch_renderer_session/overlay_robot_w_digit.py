@@ -203,6 +203,10 @@ def main():
                             float(data.ctrl[act_id]) if act_id is not None else float('nan'),
                             src, (None if not np.isfinite(f_) else f_), m_.get("success"),
                             saving_enabled)
+            #TODO:: break when the trajectory is done, don't loop forever
+            if iq == Tq - 1:
+                logging.info("End of trajectory reached.")
+                break # end of while viewer.is_running()
 
 if __name__ == "__main__":
     main()

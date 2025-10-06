@@ -1,6 +1,6 @@
 # smoke_vis_example.py
 from __future__ import annotations
-import argparse
+from omegaconf import OmegaConf
 import random
 from pathlib import Path
 
@@ -144,18 +144,7 @@ def save_grid(ds: DepthToTouchDataset, out_path: Path, num: int = 12, cols: int 
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Visualize Depth->Touch dataset samples.")
-    ap.add_argument("--base", type=str, required=True, help="Recording base folder")
-    ap.add_argument("--resize", type=int, nargs=2, metavar=("W", "H"), default=(256, 256),
-                    help="Resize (W H) for both input and target")
-    ap.add_argument("--contact-max-m", type=float, default=0.04)
-    ap.add_argument("--far-clip-m", type=float, default=10.0)
-    ap.add_argument("--side", choices=["left", "right", "both"], default="both")
-    ap.add_argument("--require-both-contact", action="store_true", default=True)
-    ap.add_argument("--use-colormap", action="store_true", help="Use 3-ch Turbo input directly from dataset")
-    ap.add_argument("--max-show", type=int, default=24, help="Max samples to step through interactively")
-    ap.add_argument("--grid", type=str, default="", help="If set, save a grid PNG to this path")
-    args = ap.parse_args()
+    args = OmegaConf.load("datasets/conf/data_visualizer.yaml")
 
     ds = DepthToTouchDataset(
         base=args.base,
