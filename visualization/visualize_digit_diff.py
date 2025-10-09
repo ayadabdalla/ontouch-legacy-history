@@ -1,6 +1,7 @@
 import os
 import cv2
 import numpy as np
+from omegaconf import OmegaConf
 
 def load_images_from_folder(folder):
     images = []
@@ -108,7 +109,8 @@ def combine_images_grid(images, labels, grid_cols=3):
     return combined
 
 if __name__ == "__main__":
-    experiment_path = '/home/epon04yc/ontouch/data/recordings/pick_and_place/extracted_recording_1757674619'
+    cfg = OmegaConf.load("conf/data_analysis.yaml")
+    experiment_path = cfg.extracted_collection_dir
     folder_path = f'{experiment_path}/digit2_frames'
     second_digit_path = f'{experiment_path}/digit1_frames'
     rgb_images_path = f'{experiment_path}/rsD405_color_images'
@@ -182,7 +184,7 @@ if __name__ == "__main__":
             # Show combined display
             cv2.imshow('Optical Based Touch Sensing: Digit', combined_display)
             
-            if i > 200:
+            if i > 0:
                 cv2.waitKey(0)  # Wait indefinitely for a key press
             else:
                 cv2.waitKey(1)

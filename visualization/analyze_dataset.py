@@ -5,6 +5,7 @@ from abc import ABC, abstractmethod
 from typing import Dict, Any, Optional, List, Tuple
 from pathlib import Path
 import glob
+from omegaconf import OmegaConf
 
 
 class DataExporter(ABC):
@@ -599,7 +600,7 @@ class DataCollectionProcessor:
 def main():
     """Main execution function."""
     # Configuration
-    cfg = OmegaConf.load("config/data_analysis.yaml")
+    cfg = OmegaConf.load("conf/data_analysis.yaml")
     collection_dir = cfg.collection_dir
     file_names = os.listdir(collection_dir)
     # TODO: traverse all experiments in the recordings directory stored in cfg.collection_dir

@@ -23,7 +23,7 @@ Notes:
 - For stability, prefer image sizes divisible by 32 (e.g., 256, 288, 320).
 """
 from __future__ import annotations
-from omegaconf import Omegaconf
+from omegaconf import OmegaConf
 import json
 import random
 from pathlib import Path
@@ -256,16 +256,15 @@ def run_epoch(model, loader, optimizer, device, scaler=None, train=True, max_ste
 # ---------- Main ----------
 
 def main():
-    args = Omegaconf.load("imagine2touch_session/cfg/train_unet.yaml")
+    args = OmegaConf.load("imagine2touch_session/cfg/train_unet.yaml")
     set_seed(args.seed)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     outdir = Path(args.outdir)
     ensure_dir(outdir)
-
     # Save config
     with open(outdir / "hparams.json", "w") as f:
-        json.dump(vars(args), f, indent=2)
+        json.dump(OmegaConf.to_container(args, resolve=True), f, indent=2)
 
     # Build dataset (same preprocessing as your viewer)
     ds_full = DepthToTouchDataset(
