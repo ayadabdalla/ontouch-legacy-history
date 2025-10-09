@@ -80,6 +80,8 @@ def combine_images_grid(images, labels, grid_cols=3):
     processed_images = []
     for img, label in zip(images, labels):
         # Handle grayscale images
+        if img is None:
+            img = np.zeros((cell_height, cell_width, 3), dtype=np.uint8)
         if len(img.shape) == 2:
             img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
         
@@ -106,16 +108,16 @@ def combine_images_grid(images, labels, grid_cols=3):
     return combined
 
 if __name__ == "__main__":
-    folder_path = '/home/opid30up/ontouch/data/recordings/pick_and_place/extracted_recording_1753781977/digit2_frames'
-    second_digit_path = '/home/opid30up/ontouch/data/recordings/pick_and_place/extracted_recording_1753781977/digit1_frames'
-    rgb_images_path = '/home/opid30up/ontouch/data/recordings/pick_and_place/extracted_recording_1753781977/rsD405_color_images'
-    target_object_path = '/mnt/dataset_drive/ayad/data/download.jpeg'
+    experiment_path = '/home/epon04yc/ontouch/data/recordings/pick_and_place/extracted_recording_1757674619'
+    folder_path = f'{experiment_path}/digit2_frames'
+    second_digit_path = f'{experiment_path}/digit1_frames'
+    rgb_images_path = f'{experiment_path}/rsD405_color_images'
+    # target_object_path = '/mnt/dataset_drive/ayad/data/download.jpeg'
     
     images = load_images_from_folder(folder_path)
     rgb_images = load_images_from_folder(rgb_images_path)
     second_digit_images = load_images_from_folder(second_digit_path)
-    target_object_image = cv2.imread(target_object_path)
-
+    # target_object_image = cv2.imread(target_object_path)
     
     if not images:
         print("No images found or unable to load images.")
@@ -148,7 +150,7 @@ if __name__ == "__main__":
         # diff_highlighted, binary_diff = highlight_differences(ref_image, img)
         print(f"Processing image {i} for differences...")
         
-        if i > 600:
+        if i > 0:
             rgb_image = rgb_images[i]
 
             
@@ -157,14 +159,13 @@ if __name__ == "__main__":
                 # ref_rgb_image,      
                 # ref_image,            
                 # second_digit_images[3],
-                target_object_image,      # Reference for comparison
+                None,      # Reference for comparison
                 rgb_image,                    # RGB image
                 img,                         # Current Digit 1 image
                 second_digit_images[i], 
                 # Current Digit 2 image
 
             ]
-            
             display_labels = [
                 # "Reference Free RGB Frame",
                 # "Reference Left Digit Frame",
@@ -181,7 +182,7 @@ if __name__ == "__main__":
             # Show combined display
             cv2.imshow('Optical Based Touch Sensing: Digit', combined_display)
             
-            if i == 601:
+            if i > 200:
                 cv2.waitKey(0)  # Wait indefinitely for a key press
             else:
                 cv2.waitKey(1)

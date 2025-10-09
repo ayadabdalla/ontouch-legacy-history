@@ -1506,7 +1506,7 @@ class RobotInteractiveController:
 
         try:
             i = 0
-            object_name = "strawberry"  # TODO: make configurable
+            object_name = "Strawberry"  # TODO: make configurable
             # Find a unique experiment directory
             while os.path.exists(f"data/soft_objects/{object_name}_{i}"):
                 i += 1

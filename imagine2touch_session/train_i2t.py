@@ -23,10 +23,8 @@ Notes:
 - For stability, prefer image sizes divisible by 32 (e.g., 256, 288, 320).
 """
 from __future__ import annotations
-import argparse
+from omegaconf import Omegaconf
 import json
-import math
-import os
 import random
 from pathlib import Path
 from typing import Tuple
@@ -41,133 +39,8 @@ from torchvision import utils as vutils
 
 # ---------- import your dataset (make sure the file is in PYTHONPATH) ----------
 from datasets.ontouch_dataset import DepthToTouchDataset
-
-
-def parse_args():
-    p = argparse.ArgumentParser(description="Train Depth→Touch model")
-    p.add_argument("--base", type=str, required=True, help="Recording base folder")
-    p.add_argument("--outdir", type=str, default="./runs/depth2touch", help="Output dir")
-    p.add_argument("--img-size", type=int, nargs=2, metavar=("W", "H"), default=(256, 256))
-    p.add_argument("--contact-max-m", type=float, default=0.04)
-    p.add_argument("--far-clip-m", type=float, default=10.0)
-    p.add_argument("--side", choices=["left", "right", "both"], default="both")
-    p.add_argument("--require-both-contact", action="store_true", default=True)
-    p.add_argument("--no-require-both-contact", dest="require_both_contact", action="store_false")
-    p.add_argument("--use-colormap", action="store_true", help="Use 3-ch Turbo inputs from dataset")
-    p.add_argument("--batch-size", type=int, default=16)
-    p.add_argument("--epochs", type=int, default=50)
-    p.add_argument("--lr", type=float, default=2e-4)
-    p.add_argument("--weight-decay", type=float, default=0.0)
-    p.add_argument("--num-workers", type=int, default=4)
-    p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--val-split", type=float, default=0.1)
-    p.add_argument("--test-split", type=float, default=0.1)
-    p.add_argument("--amp", action="store_true", help="Use mixed precision")
-    p.add_argument("--save-every", type=int, default=1, help="Save samples every N epochs")
-    p.add_argument("--max-train-steps", type=int, default=-1, help="Limit steps per epoch (debug)")
-    p.add_argument("--vis-val-limit", type=int, default=32, help="Max validation samples to visualize per epoch (panels)")
-    p.add_argument("--save-test-limit", type=int, default=-1, help="Limit number of test predictions to save (-1 = all)")
-    return p.parse_args()
-
-
-# ---------- Utilities ----------
-
-def set_seed(seed: int):
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    torch.cuda.manual_seed_all(seed)
-
-
-def ensure_dir(p: Path):
-    p.mkdir(parents=True, exist_ok=True)
-
-
-def psnr(x: torch.Tensor, y: torch.Tensor, eps: float = 1e-8) -> torch.Tensor:
-    """PSNR for tensors in [0,1]. Returns scalar tensor (mean over batch)."""
-    mse = F.mse_loss(x, y, reduction="none").mean(dim=(1, 2, 3))
-    val = 20 * torch.log10(torch.tensor(1.0, device=x.device)) - 10 * torch.log10(mse + eps)
-    return val.mean()
-
-
-# ---------- Model (small UNet) ----------
-
-class ConvBNReLU(nn.Module):
-    def __init__(self, in_ch, out_ch, k=3, s=1, p=1):
-        super().__init__()
-        self.conv = nn.Conv2d(in_ch, out_ch, k, s, p, bias=False)
-        self.bn = nn.BatchNorm2d(out_ch)
-        self.relu = nn.ReLU(inplace=True)
-
-    def forward(self, x):
-        return self.relu(self.bn(self.conv(x)))
-
-
-class DoubleConv(nn.Module):
-    def __init__(self, in_ch, out_ch):
-        super().__init__()
-        self.block = nn.Sequential(
-            ConvBNReLU(in_ch, out_ch),
-            ConvBNReLU(out_ch, out_ch),
-        )
-
-    def forward(self, x):
-        return self.block(x)
-
-
-class UNetSmall(nn.Module):
-    def __init__(self, in_ch: int = 1, out_ch: int = 3, base: int = 64, bilinear: bool = True):
-        super().__init__()
-        self.in_conv = DoubleConv(in_ch, base)
-        self.down1 = nn.Sequential(nn.MaxPool2d(2), DoubleConv(base, base * 2))
-        self.down2 = nn.Sequential(nn.MaxPool2d(2), DoubleConv(base * 2, base * 4))
-        self.down3 = nn.Sequential(nn.MaxPool2d(2), DoubleConv(base * 4, base * 8))
-
-        factor = 2 if bilinear else 1
-        self.down4 = nn.Sequential(nn.MaxPool2d(2), DoubleConv(base * 8, base * 16 // factor))
-
-        if bilinear:
-            self.up1 = nn.Sequential(nn.Upsample(scale_factor=2, mode="bilinear", align_corners=False))
-            self.conv1 = DoubleConv(base * 16, base * 8 // factor)
-            self.up2 = nn.Sequential(nn.Upsample(scale_factor=2, mode="bilinear", align_corners=False))
-            self.conv2 = DoubleConv(base * 8, base * 4 // factor)
-            self.up3 = nn.Sequential(nn.Upsample(scale_factor=2, mode="bilinear", align_corners=False))
-            self.conv3 = DoubleConv(base * 4, base * 2 // factor)
-            self.up4 = nn.Sequential(nn.Upsample(scale_factor=2, mode="bilinear", align_corners=False))
-            self.conv4 = DoubleConv(base * 2, base)
-        else:
-            self.up1 = nn.ConvTranspose2d(base * 16 // factor, base * 8 // factor, 2, stride=2)
-            self.conv1 = DoubleConv(base * 16, base * 8 // factor)
-            self.up2 = nn.ConvTranspose2d(base * 8 // factor, base * 4 // factor, 2, stride=2)
-            self.conv2 = DoubleConv(base * 8, base * 4 // factor)
-            self.up3 = nn.ConvTranspose2d(base * 4 // factor, base * 2 // factor, 2, stride=2)
-            self.conv3 = DoubleConv(base * 4, base * 2 // factor)
-            self.up4 = nn.ConvTranspose2d(base * 2 // factor, base, 2, stride=2)
-            self.conv4 = DoubleConv(base * 2, base)
-
-        self.out_conv = nn.Conv2d(base, out_ch, kernel_size=1)
-
-    def forward(self, x):
-        x1 = self.in_conv(x)
-        x2 = self.down1(x1)
-        x3 = self.down2(x2)
-        x4 = self.down3(x3)
-        x5 = self.down4(x4)
-
-        x = self.up1(x5)
-        x = torch.cat([x, x4], dim=1)
-        x = self.conv1(x)
-        x = self.up2(x)
-        x = torch.cat([x, x3], dim=1)
-        x = self.conv2(x)
-        x = self.up3(x)
-        x = torch.cat([x, x2], dim=1)
-        x = self.conv3(x)
-        x = self.up4(x)
-        x = torch.cat([x, x1], dim=1)
-        x = self.conv4(x)
-        x = self.out_conv(x)
-        return torch.sigmoid(x)
+from imagine2touch_session.i2t_utils.unet_utils import ensure_dir, psnr, set_seed
+from imagine2touch_session.models.unet import UNetSmall
 
 
 # ---------- Paired augments (optional & simple) ----------
@@ -383,7 +256,7 @@ def run_epoch(model, loader, optimizer, device, scaler=None, train=True, max_ste
 # ---------- Main ----------
 
 def main():
-    args = parse_args()
+    args = Omegaconf.load("imagine2touch_session/cfg/train_unet.yaml")
     set_seed(args.seed)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
