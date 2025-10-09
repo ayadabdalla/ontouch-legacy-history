@@ -179,6 +179,57 @@ class DepthToTouchDataset(Dataset):
                 f"Check folders and thresholds (contact_max_m={self.contact_max_m}, require_both_contact={self.require_both_contact})."
             )
 
+    def subtract_background_rgb(self, y: torch.Tensor, y_bg: torch.Tensor | None) -> torch.Tensor:
+        """
+        Background-subtract Digit RGB: returns abs-diff in [0,1], shape [3,H,W].
+        """
+        if y_bg is None:
+            return y
+        if y.shape[-2:] != y_bg.shape[-2:]:
+            # resize bg to match y
+            y_bg = torch.from_numpy(
+                cv2.resize(
+                    y_bg.permute(1, 2, 0).numpy(),
+                    (y.shape[2], y.shape[1]),
+                    interpolation=cv2.INTER_LINEAR,
+                )
+            ).permute(2, 0, 1)
+        diff = (y - y_bg.to(y.device, dtype=y.dtype)).abs()
+        m = diff.max()
+        return (diff / m) if (m is not None and float(m) > 0) else diff
+    
+    def get_original_nth_bg_by_side(self, nth: int = 3) -> dict:
+        """
+        Load the Nth (1-based) Digit frame per side from the ORIGINAL file lists,
+        ignoring contact filtering. Returns {('left',): y_left, ('right',): y_right}
+        where y_* are [3,H,W] float tensors in [0,1], on CPU, with the same
+        preprocessing as in DepthToTouchDataset.__getitem__ for 'y'.
+        """
+        from PIL import Image
+
+        idx = nth - 1  # 0-based
+        bg = {}
+
+        # Helper to load one side with dataset's target transform & sizing
+        def _load_digit_as_tensor(digit_path: str):
+            digit_img = Image.open(digit_path).convert("RGB")
+            # IMPORTANT: match __getitem__: there is NO rotate_180 on digit (commented out)
+            if self.resize_to is not None:
+                W, H = self.resize_to
+                digit_img = digit_img.resize((W, H), Image.BILINEAR)
+            # target_transform defaults to ToTensor() -> [3,H,W] in [0,1]
+            return self.target_transform(digit_img).detach().cpu()
+
+        # LEFT uses digit2_paths
+        if hasattr(self, "digit2_paths") and 0 <= idx < len(self.digit2_paths):
+            bg[("left",)] = _load_digit_as_tensor(self.digit2_paths[idx])
+
+        # RIGHT uses digit1_paths
+        if hasattr(self, "digit1_paths") and 0 <= idx < len(self.digit1_paths):
+            bg[("right",)] = _load_digit_as_tensor(self.digit1_paths[idx])
+
+        return bg
+    
     def __len__(self) -> int:
         return len(self.samples)
 
@@ -222,6 +273,8 @@ class DepthToTouchDataset(Dataset):
         # --- To tensors ---
         x = self.input_transform(depth_img)   # [1 or 3, H, W], float in [0,1]
         y = self.target_transform(digit_img)  # [3, H, W], float in [0,1]
+        y_bg = self.get_original_nth_bg_by_side(nth=3).get((side,), None)
+        y = self.subtract_background_rgb(y, y_bg)  # bg-subtracted
 
         meta: Dict[str, object] = dict(
             side=side,
@@ -248,7 +301,21 @@ if __name__ == "__main__":
         resize_to=(256, 256),
     )
     print("len:", len(ds))
-    x, y, meta = ds[0]
+    x, y, meta = ds[20]
     print("x:", x.shape, x.dtype, x.min().item(), x.max().item())
     print("y:", y.shape, y.dtype, y.min().item(), y.max().item())
     print("meta:", meta)
+    # display both images side-by-side
+    import matplotlib.pyplot as plt
+    plt.subplot(1, 2, 1)
+    plt.title("x (input)")
+    if x.shape[0] == 1:
+        plt.imshow(x[0].cpu(), vmin=0, vmax=1, cmap="gray")
+    else:
+        plt.imshow(x.permute(1, 2, 0).cpu())
+    plt.axis("off")
+    plt.subplot(1, 2, 2)
+    plt.title("y (target)")
+    plt.imshow(y.permute(1, 2, 0).cpu())
+    plt.axis("off")
+    plt.show()
