@@ -5,7 +5,7 @@ from abc import ABC, abstractmethod
 from typing import Dict, Any, Optional, List, Tuple
 from pathlib import Path
 import glob
-
+from omegaconf import OmegaConf
 
 class DataExporter(ABC):
     """Abstract base class for different data export strategies."""
@@ -601,13 +601,11 @@ def main():
     # Configuration
     cfg = OmegaConf.load("config/data_analysis.yaml")
     collection_dir = cfg.collection_dir
-    file_names = os.listdir(collection_dir)
-    # TODO: traverse all experiments in the recordings directory stored in cfg.collection_dir
-    # Include only filenames with no directories created like collection_dir/extracted_{file_name}
-    file_names = [
-        f for f in file_names 
-        if os.path.isfile(os.path.join(collection_dir, f)) and not os.path.isdir(os.path.join(collection_dir, f"extracted_{f.split('.')[0]}"))
-    ]
+    file_names = []
+    for root, dirs, files in os.walk(collection_dir):
+        for f in files:
+            if f.endswith(".npz") and not os.path.isdir(os.path.join(root, f"extracted_{f.split('.')[0]}")):
+                file_names.append(os.path.join(root, f))
     # sort file names
     file_names.sort()
     
@@ -615,7 +613,7 @@ def main():
     for file_name in file_names:
         if not file_name.endswith('.npz'):
             continue
-        processor = DataCollectionProcessor(collection_dir, file_name,display=False)
+        processor = DataCollectionProcessor(os.path.dirname(file_name), os.path.basename(file_name), display=False)
         
         try:
             processor.process()

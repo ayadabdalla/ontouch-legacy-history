@@ -106,9 +106,9 @@ def combine_images_grid(images, labels, grid_cols=3):
     return combined
 
 if __name__ == "__main__":
-    folder_path = '/home/epon04yc/ontouch/data/recordings/pick_and_place/extracted_recording_1753781977/digit2_frames'
-    second_digit_path = '/home/epon04yc/ontouch/data/recordings/pick_and_place/extracted_recording_1753781977/digit1_frames'
-    rgb_images_path = '/home/epon04yc/ontouch/data/recordings/pick_and_place/extracted_recording_1753781977/rsD405_color_images'
+    folder_path = '/home/opid30up/ontouch/data/recordings/pick_and_place/extracted_recording_1753781977/digit2_frames'
+    second_digit_path = '/home/opid30up/ontouch/data/recordings/pick_and_place/extracted_recording_1753781977/digit1_frames'
+    rgb_images_path = '/home/opid30up/ontouch/data/recordings/pick_and_place/extracted_recording_1753781977/rsD405_color_images'
     target_object_path = '/mnt/dataset_drive/ayad/data/download.jpeg'
     
     images = load_images_from_folder(folder_path)

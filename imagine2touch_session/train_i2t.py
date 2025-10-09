@@ -12,7 +12,7 @@ Requirements (same as your viewer/dataset):
 
 Usage (example):
   python train_depth2touch.py \
-    --base /home/epon04yc/ontouch/data/recordings/pick_and_place/extracted_recording_1757674619 \
+    --base /home/opid30up/ontouch/data/recordings/pick_and_place/extracted_recording_1757674619 \
     --outdir ./runs/depth2touch_demo \
     --img-size 256 256 \
     --batch-size 16 --epochs 50 --use-colormap --require-both-contact

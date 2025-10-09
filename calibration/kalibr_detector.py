@@ -545,7 +545,12 @@ class KalibrCalibrationSystem:
         timestamp = int(time.time() * 100)
         
         # Save data if enough time has passed
-        velocities = robot.call("get_joint_velocity")["joint_velocity"]
+        velocities = robot.call("get_joint_velocity")
+        if 'error' in velocities.keys():
+            print("Error getting joint velocities")
+            return
+        else:
+            velocities = velocities['joint_velocity']
         stopped = np.all(np.abs(velocities) < 0.02)
         # if timestamp - self.previous_timestamp >= 1:
         if stopped and timestamp - self.previous_timestamp >= 1:

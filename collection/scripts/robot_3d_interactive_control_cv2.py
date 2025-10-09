@@ -1508,9 +1508,9 @@ class RobotInteractiveController:
             i = 0
             object_name = "strawberry"  # TODO: make configurable
             # Find a unique experiment directory
-            while os.path.exists(f"data/recordings/{object_name}_{i}"):
+            while os.path.exists(f"data/soft_objects/{object_name}_{i}"):
                 i += 1
-            experiment_dir = f"data/recordings/{object_name}_{i}"
+            experiment_dir = f"data/soft_objects/{object_name}_{i}"
             os.makedirs(experiment_dir, exist_ok=True)
             filename = os.path.join(experiment_dir, filename)
             np.savez_compressed(filename, **self.recordings)

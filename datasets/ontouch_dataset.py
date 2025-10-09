@@ -236,7 +236,7 @@ class DepthToTouchDataset(Dataset):
 
 # ---------- tiny smoke test (optional) ----------
 if __name__ == "__main__":
-    base = "/home/epon04yc/ontouch/data/recordings/pick_and_place/extracted_recording_1757674619"
+    base = "/home/opid30up/ontouch/data/recordings/pick_and_place/extracted_recording_1757674619"
     ds = DepthToTouchDataset(
         base=base,
         contact_max_m=0.04,

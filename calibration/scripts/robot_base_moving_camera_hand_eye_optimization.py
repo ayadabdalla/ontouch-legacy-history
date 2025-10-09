@@ -21,7 +21,7 @@ Ts_marker_board_in_camera = []
 Ts_tcp_in_robot = []
 
 # in a directory load all the json files
-directory_path =f"/home/epon04yc/ontouch/calibration/data/d405_hand_mounted/rgbd_data_rsd405/scan_20250528_153210"
+directory_path =f"/home/opid30up/ontouch/calibration/data/d405_hand_mounted/rgbd_data_rsd405/scan_20250528_153210"
 
 def get_file_id(filename: str):
     """Extract zero-padded 4-digit ID from filename."""
