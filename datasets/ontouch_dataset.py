@@ -113,6 +113,7 @@ class DepthToTouchDataset(Dataset):
         far_clip_m: float = 10.0,
         side: Literal["left", "right", "both"] = "both",
         require_both_contact: bool = True,
+        subtract_background: bool = True,
         rotate_180: bool = True,
         use_colormap: bool = False,
         resize_to: Optional[Tuple[int, int]] = None,  # (W, H). If None, keep native Digit size.
@@ -132,6 +133,7 @@ class DepthToTouchDataset(Dataset):
         self.rotate_180 = bool(rotate_180)
         self.use_colormap = bool(use_colormap)
         self.resize_to = resize_to
+        self.subtract_background = subtract_background
 
         # Default transforms (ToTensor in [0,1]); leave color normalization to caller if desired.
         self.input_transform = input_transform
@@ -273,8 +275,9 @@ class DepthToTouchDataset(Dataset):
         # --- To tensors ---
         x = self.input_transform(depth_img)   # [1 or 3, H, W], float in [0,1]
         y = self.target_transform(digit_img)  # [3, H, W], float in [0,1]
-        y_bg = self.get_original_nth_bg_by_side(nth=3).get((side,), None)
-        y = self.subtract_background_rgb(y, y_bg)  # bg-subtracted
+        if self.subtract_background:
+            y_bg = self.get_original_nth_bg_by_side(nth=3).get((side,), None)
+            y = self.subtract_background_rgb(y, y_bg)  # bg-subtracted
 
         meta: Dict[str, object] = dict(
             side=side,

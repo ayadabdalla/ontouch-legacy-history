@@ -137,7 +137,7 @@ def interactive_view(ds: DepthToTouchDataset, max_show: int = 24) -> None:
 
     print(f"[viewer] dataset size: {len(ds)}")
     indices = list(range(len(ds)))
-    random.shuffle(indices)
+    # random.shuffle(indices)
     shown = 0
 
     for i in indices:
@@ -245,7 +245,7 @@ def save_grid(ds: DepthToTouchDataset, out_path: Path, num: int = 12, cols: int 
 
 
 def main():
-    args = OmegaConf.load("datasets/conf/data_visualizer.yaml")
+    args = OmegaConf.load("conf/data_visualizer.yaml")
     # look for folder starting with "extracted" in args.base if args.base last part is not "extracted*"
     p = Path(args.base)
     if not p.name.startswith("extracted"):
@@ -260,6 +260,7 @@ def main():
         far_clip_m=args.far_clip_m,
         side=args.side,
         require_both_contact=args.require_both_contact,
+        subtract_background=args.subtract_background,
         rotate_180=True,
         use_colormap=args.use_colormap,
         resize_to=tuple(args.resize),
