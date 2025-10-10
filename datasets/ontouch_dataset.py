@@ -10,6 +10,10 @@ import cv2
 from PIL import Image
 import imageio.v3 as iio
 
+import cv2
+import numpy as np
+
+# cv2.namedWindow("x (input) | y (target)", cv2.WINDOW_NORMAL)
 import torch
 from torch.utils.data import Dataset
 from torchvision import transforms as T
@@ -97,7 +101,8 @@ class DepthToTouchDataset(Dataset):
     Each item is:
         x: Tensor [C,H,W], depth normalized per-frame. If use_colormap=False -> C=1; else C=3 (Turbo RGB).
         y: Tensor [3,H,W], RGB Digit image (float in [0,1]).
-        meta: dict with { 'side': 'left'|'right', 'frame_idx': int, 'lo': float, 'hi': float, 'depth_path': str, 'digit_path': str }
+        meta: dict with { 'side': 'left'|'right', 'frame_idx': int, 'lo': float, 'hi': float, 
+                         'depth_path': str, 'digit_path': str, 'recon_index': int, 'fitness': float }
 
     By default, it yields samples for BOTH sides but only at frames where BOTH sides are in contact (intersection).
     Set side='left' or 'right' to restrict; set require_both_contact=False to allow per-side contact filtering.
@@ -143,6 +148,17 @@ class DepthToTouchDataset(Dataset):
         if self.target_transform is None:
             self.target_transform = T.ToTensor()
 
+        # ---- Load manifest for recon_index and fitness ----
+        manifest_path = Path(self.cam_folder) / "manifest.npz"
+        if manifest_path.exists():
+            self.manifest = np.load(manifest_path)
+            print(f"[dataset] loaded manifest from {manifest_path}")
+            # Debug: print available keys
+            print(f"[dataset] manifest keys: {list(self.manifest.keys())}")
+        else:
+            self.manifest = None
+            print(f"[dataset] no manifest found at {manifest_path}")
+
         # ---- Gather file lists ----
         self.left_depth_paths  = list_depth_files(self.cam_folder,  "cam_left")
         self.right_depth_paths = list_depth_files(self.cam_folder,  "cam_right")
@@ -164,7 +180,7 @@ class DepthToTouchDataset(Dataset):
         if self.require_both_contact:
             valid_frame_idxs = sorted(set(L_idx) & set(R_idx))
         else:
-            # Per-side logic: we’ll validate again when building the (side,idx) pairs.
+            # Per-side logic: we'll validate again when building the (side,idx) pairs.
             valid_frame_idxs = sorted(set(L_idx) | set(R_idx))
 
         # ---- Build (side, i) sample list ----
@@ -279,6 +295,7 @@ class DepthToTouchDataset(Dataset):
             y_bg = self.get_original_nth_bg_by_side(nth=3).get((side,), None)
             y = self.subtract_background_rgb(y, y_bg)  # bg-subtracted
 
+        # --- Build metadata dict ---
         meta: Dict[str, object] = dict(
             side=side,
             frame_idx=i,
@@ -287,12 +304,35 @@ class DepthToTouchDataset(Dataset):
             depth_path=depth_path,
             digit_path=digit_path,
         )
+
+        # --- Add recon_index and fitness from manifest if available ---
+        if self.manifest is not None:
+            try:
+                # Assuming manifest has arrays indexed by frame number
+                # Common keys might be: 'recon_index', 'fitness', 'poses', 'fitnesses'S
+                # Adjust these key names based on your actual manifest structure
+                if 'recon_index' in self.manifest and i < len(self.manifest['recon_index']):
+                    meta['recon_index'] = int(self.manifest['recon_index'][i])
+                elif 'recon_index' in self.manifest and i < len(self.manifest['recon_index']):
+                    meta['recon_index'] = int(self.manifest['recon_index'][i])
+                
+                if 'fitness' in self.manifest and i < len(self.manifest['fitness']):
+                    meta['fitness'] = float(self.manifest['fitness'][i])
+                elif 'fitnesses' in self.manifest and i < len(self.manifest['fitnesses']):
+                    meta['fitness'] = float(self.manifest['fitnesses'][i])
+                
+                if 'pose_source' in self.manifest and i < len(self.manifest['pose_source']):
+                    meta['pose_source'] = str(self.manifest['pose_source'][i])
+            except (IndexError, KeyError, ValueError) as e:
+                # If there's an issue accessing manifest data, just skip adding these fields
+                pass
+
         return x, y, meta
 
 
 # ---------- tiny smoke test (optional) ----------
 if __name__ == "__main__":
-    base = "/home/epon04yc/ontouch/data/recordings/pick_and_place/extracted_recording_1757674619"
+    base = "/mnt/dataset_drive/ayad/data/recordings/soft_objects/Strawberry_5/extracted_recording_1760002816"
     ds = DepthToTouchDataset(
         base=base,
         contact_max_m=0.04,
@@ -304,21 +344,26 @@ if __name__ == "__main__":
         resize_to=(256, 256),
     )
     print("len:", len(ds))
-    x, y, meta = ds[20]
-    print("x:", x.shape, x.dtype, x.min().item(), x.max().item())
-    print("y:", y.shape, y.dtype, y.min().item(), y.max().item())
-    print("meta:", meta)
-    # display both images side-by-side
-    import matplotlib.pyplot as plt
-    plt.subplot(1, 2, 1)
-    plt.title("x (input)")
-    if x.shape[0] == 1:
-        plt.imshow(x[0].cpu(), vmin=0, vmax=1, cmap="gray")
-    else:
-        plt.imshow(x.permute(1, 2, 0).cpu())
-    plt.axis("off")
-    plt.subplot(1, 2, 2)
-    plt.title("y (target)")
-    plt.imshow(y.permute(1, 2, 0).cpu())
-    plt.axis("off")
-    plt.show()
+    for idx in range(len(ds)):
+        x, y, meta = ds[idx]
+        print(f"Sample {idx}:")
+        print("x:", x.shape, x.dtype, x.min().item(), x.max().item())
+        print("y:", y.shape, y.dtype, y.min().item(), y.max().item())
+        print("meta:", meta)
+        # display both images side-by-side using OpenCV
+
+        x_img = x[0].cpu().numpy() if x.shape[0] == 1 else x.permute(1, 2, 0).cpu().numpy()
+        y_img = y.permute(1, 2, 0).cpu().numpy()
+
+        if x.shape[0] == 1:  # Grayscale input
+            x_img = (x_img * 255).astype(np.uint8)
+            x_img = cv2.cvtColor(x_img, cv2.COLOR_GRAY2BGR)
+        else:  # RGB input
+            x_img = (x_img * 255).astype(np.uint8)
+
+        y_img = (y_img * 255).astype(np.uint8)
+
+        combined = np.hstack((x_img, y_img))
+        cv2.imshow("x (input) | y (target)", combined)
+        cv2.waitKey(0)
+        cv2.destroyAllWindows()

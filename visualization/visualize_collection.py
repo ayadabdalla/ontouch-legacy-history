@@ -111,82 +111,114 @@ def combine_images_grid(images, labels, grid_cols=3):
 if __name__ == "__main__":
     cfg = OmegaConf.load("conf/data_analysis.yaml")
     experiment_path = cfg.extracted_collection_dir
-    folder_path = f'{experiment_path}/digit2_frames'
-    second_digit_path = f'{experiment_path}/digit1_frames'
-    rgb_images_path = f'{experiment_path}/rsD405_color_images'
-    # target_object_path = '/mnt/dataset_drive/ayad/data/download.jpeg'
     
-    images = load_images_from_folder(folder_path)
-    rgb_images = load_images_from_folder(rgb_images_path)
-    second_digit_images = load_images_from_folder(second_digit_path)
-    # target_object_image = cv2.imread(target_object_path)
+    # Define all image sources
+    image_sources = {
+        'digit1': f'{experiment_path}/digit1_frames',
+        'digit2': f'{experiment_path}/digit2_frames',
+        'rgb_color_D405': f'{experiment_path}/rsD405_color_images',
+        'rgb_color_D435': f'{experiment_path}/rsD435_color_images',
+        'rgb_color_orbbec': f'{experiment_path}/orbbec_color_images',
+    }
     
-    if not images:
-        print("No images found or unable to load images.")
+    # Load images from all sources
+    loaded_images = {}
+    for source_name, folder_path in image_sources.items():
+        if os.path.exists(folder_path):
+            images = load_images_from_folder(folder_path)
+            if images:
+                loaded_images[source_name] = images
+                print(f"Loaded {len(images)} images from {source_name}")
+            else:
+                print(f"Warning: No images found in {folder_path}")
+        else:
+            print(f"Warning: Path does not exist: {folder_path}")
+    
+    if not loaded_images:
+        print("No images loaded from any source.")
         exit()
     
-    print(f"Loaded {len(images)} images from {folder_path}")
+    # Use first available source to determine number of frames
+    first_source = list(loaded_images.keys())[0]
+    num_frames = len(loaded_images[first_source])
     
-    # Use first image as reference
-    ref_image = images[3]
-    ref_rgb_image = rgb_images[3]
-    ref_rgb_image = cv2.cvtColor(ref_rgb_image, cv2.COLOR_BGR2RGB)
+    # Reference frame index
+    ref_idx = 3
     
     # Create reference images display
-    ref_images = [
-        ref_rgb_image,
-        ref_image,
-        second_digit_images[3]
-    ]
-    ref_labels = [
-        "Reference RGB Image",
-        "Digit Left Reference", 
-        "Digit Right Reference"
-    ]
+    ref_images = []
+    ref_labels = []
     
-    # # Show reference images
-    # ref_combined = combine_images_grid(ref_images, ref_labels, grid_cols=3)
-    # cv2.imshow('Reference Images', ref_combined)
+    for source_name, images in loaded_images.items():
+        if len(images) > ref_idx:
+            img = images[ref_idx]
+            if source_name == 'rgb_color':
+                img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+            ref_images.append(img)
+            ref_labels.append(f"Ref: {source_name.replace('_', ' ').title()}")
     
-    for i, img in enumerate(images[4:], start=4):
-        # diff_highlighted, binary_diff = highlight_differences(ref_image, img)
-        print(f"Processing image {i} for differences...")
+    # Show reference images
+    print(f"\nDisplaying reference images (frame {ref_idx})")
+    ref_combined = combine_images_grid(ref_images, ref_labels, grid_cols=3)
+    cv2.imshow('Reference Images', ref_combined)
+    cv2.waitKey(1000)  # Show for 1 second
+    
+    # Iterate through all frames
+    start_frame = 4
+    for i in range(start_frame, num_frames):
+        print(f"\nProcessing frame {i}...")
         
-        if i > 0:
-            rgb_image = rgb_images[i]
-
-            
-            # Prepare all 6 images for display
-            display_images = [
-                # ref_rgb_image,      
-                # ref_image,            
-                # second_digit_images[3],
-                None,      # Reference for comparison
-                rgb_image,                    # RGB image
-                img,                         # Current Digit 1 image
-                second_digit_images[i], 
-                # Current Digit 2 image
-
-            ]
-            display_labels = [
-                # "Reference Free RGB Frame",
-                # "Reference Left Digit Frame",
-                # "Reference Right Digit Frame",
-                "Target Object",
-                f"RGB Video Frame {i - 100}",
-                f"Left Digit Video Frame {i - 100}",
-                f"Right Digit Video Frame {i - 100}",
-            ]
-            
-            # Combine all images into one display
-            combined_display = combine_images_grid(display_images, display_labels, grid_cols=2)
-            
-            # Show combined display
-            cv2.imshow('Optical Based Touch Sensing: Digit', combined_display)
-            
-            if i > 0:
-                cv2.waitKey(0)  # Wait indefinitely for a key press
-            else:
-                cv2.waitKey(1)
+        display_images = []
+        display_labels = []
+        
+        # Collect all available images for current frame
+        for source_name, images in loaded_images.items():
+            if len(images) > i:
+                img = images[i].copy()
+                
+                # Special handling for RGB color images
+                if source_name == 'rgb_color':
+                    img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+                
+                # Optional: Add difference highlighting for digit sensors
+                # if source_name in ['digit1', 'digit2'] and len(images) > ref_idx:
+                #     ref_img = images[ref_idx]
+                #     img, _ = highlight_differences(ref_img, img)
+                
+                display_images.append(img)
+                display_labels.append(f"{source_name.replace('_', ' ').title()} - Frame {i}")
+        
+        if not display_images:
+            print(f"No images available for frame {i}")
+            continue
+        
+        # Determine grid layout based on number of images
+        num_images = len(display_images)
+        if num_images <= 3:
+            grid_cols = num_images
+        elif num_images <= 6:
+            grid_cols = 3
+        else:
+            grid_cols = 4
+        
+        # Combine all images into one display
+        combined_display = combine_images_grid(display_images, display_labels, grid_cols=grid_cols)
+        
+        # Show combined display
+        cv2.imshow('Multi-Source Optical Touch Sensing Visualization', combined_display)
+        
+        # Wait for key press (0 = wait indefinitely, any positive number = wait that many ms)
+        key = cv2.waitKey(0)
+        
+        # Press 'q' to quit
+        if key == ord('q'):
+            print("Quitting...")
+            break
+        # Press 's' to save current frame
+        elif key == ord('s'):
+            output_path = f'frame_{i}_combined.png'
+            cv2.imwrite(output_path, combined_display)
+            print(f"Saved frame to {output_path}")
     
     cv2.destroyAllWindows()
+    print("\nVisualization complete!")
