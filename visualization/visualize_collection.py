@@ -109,8 +109,8 @@ def combine_images_grid(images, labels, grid_cols=3):
     return combined
 
 if __name__ == "__main__":
-    cfg = OmegaConf.load("conf/data_analysis.yaml")
-    experiment_path = cfg.extracted_collection_dir
+    cfg = OmegaConf.load("conf/data_visualizer.yaml")
+    experiment_path = cfg.base
     
     # Define all image sources
     image_sources = {
@@ -208,7 +208,7 @@ if __name__ == "__main__":
         cv2.imshow('Multi-Source Optical Touch Sensing Visualization', combined_display)
         
         # Wait for key press (0 = wait indefinitely, any positive number = wait that many ms)
-        key = cv2.waitKey(0)
+        key = cv2.waitKey(1)
         
         # Press 'q' to quit
         if key == ord('q'):

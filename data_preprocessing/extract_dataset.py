@@ -600,7 +600,7 @@ class DataCollectionProcessor:
 def main():
     """Main execution function."""
     # Configuration
-    cfg = OmegaConf.load("conf/data_analysis.yaml")
+    cfg = OmegaConf.load("conf/data_extraction.yaml")
     collection_dir = cfg.collection_dir
     file_names = os.listdir(collection_dir)
     # TODO: traverse all experiments in the recordings directory stored in cfg.collection_dir

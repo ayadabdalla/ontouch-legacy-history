@@ -13,14 +13,17 @@ def load_images_from_folder(folder):
     return images
 
 if __name__ == "__main__":
-    folder_path = '/mnt/dataset_drive/ayad/data/recordings/pick_and_place/extracted_recording_1751038410/orbbec_color_images'
+    folder_path = '/mnt/dataset_drive/ayad/data/recordings/soft_objects/Strawberry_13/extracted_recording_1760010373/digit2_frames'
     images = load_images_from_folder(folder_path)
     
     if len(images) == 0:
         print("No images found or unable to load images.")
         exit(1)
-    for i, img in enumerate(images[130:165]):
+    else:
+        print(f"Loaded {len(images)} images from {folder_path}")
+    for i, img in enumerate(images):
         print(img.shape)
+        print(f"Displaying image {i+1}/{len(images)}")
         # reduce size to half
         img = cv2.resize(img, (img.shape[1] // 2, img.shape[0] // 2))
         # convert to RGB

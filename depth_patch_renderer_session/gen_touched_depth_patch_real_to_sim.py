@@ -5,16 +5,16 @@ import numpy as np
 import mujoco as mj
 from mujoco.viewer import launch_passive
 import imageio.v2 as iio
-from visual_patch_renderer_session.visual_patch_utils.math_renderer_utils import maybe_deg2rad
-from visual_patch_renderer_session.visual_patch_utils.robot_renderer_utils import ensure_Tx7, choose_arm_mapping
-from visual_patch_renderer_session.visual_patch_utils.gripper_renderer_utils import (
+from depth_patch_renderer_session.visual_patch_utils.math_renderer_utils import maybe_deg2rad
+from depth_patch_renderer_session.visual_patch_utils.robot_renderer_utils import ensure_Tx7, choose_arm_mapping
+from depth_patch_renderer_session.visual_patch_utils.gripper_renderer_utils import (
                                    load_gripper_width_series,
                                    find_gripper_actuator,
                                    detect_ctrl_range,
                                    width_to_ctrl)
-from visual_patch_renderer_session.visual_patch_utils.camera_3d_pose_renderer_utils import best_pose_by_fitness, load_recon_poses, parse_orbbec_pose, series_is_fully_valid
-from visual_patch_renderer_session.visual_patch_utils.object_renderer_utils import find_strawberry_body
-from visual_patch_renderer_session.visual_patch_utils.file_readers_utils import recording_root_from_traj
+from depth_patch_renderer_session.visual_patch_utils.camera_3d_pose_renderer_utils import best_pose_by_fitness, load_recon_poses, parse_orbbec_pose, series_is_fully_valid
+from depth_patch_renderer_session.visual_patch_utils.object_renderer_utils import find_strawberry_body
+from depth_patch_renderer_session.visual_patch_utils.file_readers_utils import recording_root_from_traj
 from omegaconf import OmegaConf
 
 logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(message)s')
