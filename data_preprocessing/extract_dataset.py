@@ -444,7 +444,7 @@ class DataCollectionProcessor:
         self.collection_dir = Path(collection_dir)
         self.file_name = file_name
         self.collection_path = self.collection_dir / file_name
-        self.output_base = self.collection_dir / f"extracted_{file_name.split('.')[0]}"
+        self.output_base = self.collection_dir / f"{file_name.split('/')[-2]}/extracted_{file_name.split('.')[0].split('/')[-1]}"
         self.collection_set: Optional[Dict[str, Any]] = None
         self.display = display
         
@@ -602,13 +602,20 @@ def main():
     # Configuration
     cfg = OmegaConf.load("conf/data_extraction.yaml")
     collection_dir = cfg.collection_dir
-    file_names = os.listdir(collection_dir)
-    # TODO: traverse all experiments in the recordings directory stored in cfg.collection_dir
-    # Include only filenames with no directories created like collection_dir/extracted_{file_name}
-    file_names = [
-        f for f in file_names 
-        if os.path.isfile(os.path.join(collection_dir, f)) and not os.path.isdir(os.path.join(collection_dir, f"extracted_{f.split('.')[0]}"))
-    ]
+
+    file_names = []
+    for root, dirs, files in os.walk(collection_dir):
+        for f in files:
+            if f.endswith('.npz') and not f.startswith('manifest'): #manifest is a name artifact from the depth patch rendering script
+                # Check if there's a corresponding extracted_ folder
+                extracted_folder_name = f"extracted_{f.split('.')[0]}"
+                extracted_folder_path = os.path.join(root, extracted_folder_name)
+                
+                if not os.path.isdir(extracted_folder_path):
+                    # Store the full path (or relative path without extracted_ prefix)
+                    full_path = os.path.join(f'{root.split('/')[-1]}', f)
+                    file_names.append(full_path)
+
     # sort file names
     file_names.sort()
     

@@ -2,6 +2,7 @@
 import cv2
 import os
 import numpy as np
+from omegaconf import OmegaConf
 def load_images_from_folder(folder):
     images = []
     for filename in sorted(os.listdir(folder)):
@@ -13,8 +14,9 @@ def load_images_from_folder(folder):
     return images
 
 if __name__ == "__main__":
-    folder_path = '/mnt/dataset_drive/ayad/data/recordings/soft_objects/Strawberry_13/extracted_recording_1760010373/digit2_frames'
-    images = load_images_from_folder(folder_path)
+    cfg = OmegaConf.load("conf/data_visualizer.yaml")
+    folder_path = cfg.base
+    images = load_images_from_folder(f"{folder_path}/{cfg.images_folder}")
     
     if len(images) == 0:
         print("No images found or unable to load images.")
@@ -28,7 +30,7 @@ if __name__ == "__main__":
         img = cv2.resize(img, (img.shape[1] // 2, img.shape[0] // 2))
         # convert to RGB
         cv2.imshow(f'Image', img)
-        cv2.waitKey(1)
+        cv2.waitKey(100)
         if i == 0:
             if cv2.waitKey(0) & 0xFF == ord('q'):
                 break
