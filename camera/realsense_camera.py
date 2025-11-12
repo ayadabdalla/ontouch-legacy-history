@@ -22,6 +22,7 @@ class RealSenseCamera(CameraInterface):
             rs.pipeline: The initialized pipeline.
         """
         ctx = rs.context()
+       
         connected_devices = ctx.query_devices()
         
         if not connected_devices:
@@ -44,18 +45,45 @@ class RealSenseCamera(CameraInterface):
         self.pipeline = rs.pipeline()
         config = rs.config()
         config.enable_device(serial_number)
+        
 
         config.enable_stream(rs.stream.color, cfg.width, cfg.height, rs.format.bgr8, cfg.fps)
         config.enable_stream(rs.stream.depth, cfg.width, cfg.height, rs.format.z16, cfg.fps)
 
         # increase exposure and gain for better image quality
+        # if expose:
+        #     color_sensor = selected_device.first_color_sensor()
+        #     if color_sensor:
+        #         color_sensor.set_option(rs.option.exposure, 400)
+        #         color_sensor.set_option(rs.option.gain, 16)
+        #     else:            
+        #         print("No color sensor found on the device. Using default settings.")
+
         if expose:
-            color_sensor = selected_device.first_color_sensor()
-            if color_sensor:
-                color_sensor.set_option(rs.option.exposure, 400)
-                color_sensor.set_option(rs.option.gain, 16)
-            else:            
-                print("No color sensor found on the device. Using default settings.")
+            sensors = selected_device.query_sensors()
+            color_sensor = None
+            for sensor in sensors:
+                # Check if this sensor is a color sensor
+                if sensor.is_color_sensor():
+                    color_sensor = sensor
+                    break
+
+            if color_sensor is not None:
+                print("Color sensor found. Setting manual exposure and gain.")
+                try:
+                    # Disable auto exposure first if supported
+                    if color_sensor.supports(rs.option.enable_auto_exposure):
+                        color_sensor.set_option(rs.option.enable_auto_exposure, 0)
+                    if color_sensor.supports(rs.option.exposure):
+                        color_sensor.set_option(rs.option.exposure, 400)
+                    if color_sensor.supports(rs.option.gain):
+                        color_sensor.set_option(rs.option.gain, 16)
+                    print("Exposure and gain set successfully.")
+                except Exception as e:
+                    print(f"Failed to set exposure/gain: {e}")
+            else:
+                print("No color sensor found on the device. Using default exposure settings.")
+
 
         profile = self.pipeline.start(config)
         

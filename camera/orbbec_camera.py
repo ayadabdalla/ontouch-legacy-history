@@ -10,7 +10,8 @@ from pyorbbecsdk import (
     Pipeline, AlignFilter, OBStreamType
 )
 from utils.orbbec_utils import frame_to_bgr_image
-from camera.camera import CameraInterface
+from camera.camera import CameraInterface, CameraIntrinsics
+
 
 
 class OrbbecCamera(CameraInterface):
@@ -18,14 +19,21 @@ class OrbbecCamera(CameraInterface):
     # depth range thresholds (in millimeters)
     MIN_DEPTH = 20
     MAX_DEPTH = 10000
+    _intrinsics_dict = {
+            'fx': 1124.38, 'fy': 1123.93, 'cx': 951.31, 'cy': 543.694,
+            'k1': 0.0, 'k2': 0.0, 'p1': 0.0, 'p2': 0.0, 'k3': 0.0
+        }
 
-    def initialize_stream(self, enable_sync: bool = True):
+    def initialize_stream(self, serial_number=None,enable_sync: bool = True, cfg=None,expose=False):
+        # self.camera.initialize_stream(serial_number=self.args.serial, cfg=self.args, expose=self.args.exposure)
+
         """Initialize streams, cache depth scale and alignment filter."""
         config = Config()
         self.pipeline = Pipeline()
 
         # color stream setup
         profiles = self.pipeline.get_stream_profile_list(OBSensorType.COLOR_SENSOR)
+
         color_profile = profiles.get_default_video_stream_profile()
 
 
@@ -56,20 +64,43 @@ class OrbbecCamera(CameraInterface):
             return None
 
         if frame_index == 0:
-            # warm-up then fetch
             self._warmup_frames()
             frames = self.pipeline.wait_for_frames(5000)
         else:
             frames = self.pipeline.wait_for_frames(1000)
 
         if frames is None:
-            return None
-        c = frames.get_color_frame()
-        if c is None:
+            print("No frames received from Orbbec camera")
             return None
 
-        img = c.get_data().reshape((c.get_height(), c.get_width(), 3))
-        return cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+        c = frames.get_color_frame()
+        if c is None:
+            print("No color frame available in the frameset")
+            return None
+
+        fmt = c.get_format() #to check the format of frames, if compressed or decompressed
+        print(f"Got color frame from Orbbec camera: {fmt}, size=({c.get_width()}x{c.get_height()})")
+
+        data = np.frombuffer(c.get_data(), dtype=np.uint8)
+
+        if fmt == OBFormat.MJPG:
+            img = cv2.imdecode(data, cv2.IMREAD_COLOR)
+        elif fmt == OBFormat.Y8:
+            img = data.reshape((c.get_height(), c.get_width(), 2))
+            img = cv2.cvtColor(img, cv2.COLOR_YUV2BGR_YUYV)
+        else:
+            img = data.reshape((c.get_height(), c.get_width(), 3))
+            img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+
+        if img is None:
+            print("Failed to decode image")
+            return None
+
+        cv2.imshow("Orbbec Color Frame", img)
+        cv2.waitKey(1)
+        print(f"Captured Orbbec color image with shape: {img.shape}")
+        return img
+
 
     def get_aligned_rgbd(
         self, timeout_ms: int = 100
@@ -108,6 +139,9 @@ class OrbbecCamera(CameraInterface):
         )
 
         return color, depth, depth_scale
+
+    def get_intrinsics(self) -> CameraIntrinsics:
+        return CameraIntrinsics(**self._intrinsics_dict)
     
     def stop_stream(self):
         """Stop the Orbbec camera stream."""

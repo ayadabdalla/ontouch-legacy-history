@@ -308,28 +308,26 @@ class RobotInteractiveController:
                 # vertices *= 0.2     # Scale down to 20% of original size
                 gt_mesh.vertices = o3d.utility.Vector3dVector(vertices)
                 gt_mesh.compute_vertex_normals()
-
-                # Build Open3D intrinsics for the active camera
+            
                 cam_int = self.cfg.CAMERA_INTRINSICS[self.active_camera]
                 width, height = self.cfg.CAMERA_RESOLUTIONS[self.active_camera]
                 intrinsics = make_o3d_intrinsics(
-                    cam_int["fx"],
-                    cam_int["fy"],
-                    cam_int["cx"],
-                    cam_int["cy"],
-                    width,
-                    height,
+                    cam_int["fx"], cam_int["fy"], cam_int["cx"], cam_int["cy"], width, height
                 )
+
                 # Get the camera-to-robot transformation
                 cam2robot = self.camera_extrinsics[self.active_camera]
-                # Instantiate the pose tracker
+
+                # Now safe to create reconstructor
                 self.pose_reconstructor = OnlineObjectReconstructor(
                     intrinsics,
                     cam2robot,
                     gt_geom=gt_mesh,
                     viewer=self.viewer,
-                )
-                print("Pose tracker initialized successfully")
+)
+
+                print("Pose tracker initialized successfully", self.pose_reconstructor)
+
 
             from sparsh.scripts.digit_force_estimation import (
                 demo,
@@ -790,7 +788,6 @@ class RobotInteractiveController:
             self.recordings["gripper_state"].append(self.gripper_state)
             self.recordings["active_camera"].append(self.active_camera)
 
-            # Record segmentation data #TODO
             if self.enable_sam2 and self.sam2_segmentators:
                 masks = {}
                 points = {}
@@ -1505,16 +1502,36 @@ class RobotInteractiveController:
         self.recordings["metadata"]["realsense_serials"] = self.cfg.REALSENSE_SERIALS
 
         try:
+            cfg = OmegaConf.load("collection/config/interactive_controller_cfg.yaml")
             i = 0
-            object_name = "Strawberry"  # TODO: make configurable
-            # Find a unique experiment directory
-            while os.path.exists(f"data/soft_objects/{object_name}_{i}"):
-                i += 1
-            experiment_dir = f"data/soft_objects/{object_name}_{i}"
-            os.makedirs(experiment_dir, exist_ok=True)
+            save_dir = cfg.save_dir
+            object_name = cfg.object_name  
+
+            # Find all existing Strawberry folders
+            existing_dirs = [d for d in os.listdir(save_dir) if d.startswith(object_name)]
+            if existing_dirs:
+                # Sort numerically
+                existing_dirs_sorted = sorted(existing_dirs, key=lambda x: int(x.split("_")[-1]))
+                latest_dir = existing_dirs_sorted[-1]
+                experiment_dir = os.path.join(save_dir, latest_dir)
+
+                # Check if a recording already exists in the latest folder
+                existing_files = [f for f in os.listdir(experiment_dir) if f.startswith("recording")]
+                if existing_files:
+                    # Create a new Strawberry folder since one recording already exists
+                    next_idx = int(latest_dir.split("_")[-1]) + 1
+                    experiment_dir = os.path.join(save_dir, f"{object_name}_{next_idx}")
+                    os.makedirs(experiment_dir, exist_ok=True)
+            else:
+                # If no folder exists, create the first one
+                experiment_dir = os.path.join(save_dir, f"{object_name}_{i}")
+                os.makedirs(experiment_dir, exist_ok=True)
             filename = os.path.join(experiment_dir, filename)
+
+            # Save recordings
             np.savez_compressed(filename, **self.recordings)
             print(f"Recordings saved to {filename}")
+
         except Exception as e:
             print(f"Error saving recordings: {e}")
 
