@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from glob import glob
 from pathlib import Path
-from typing import List, Tuple, Optional, Literal, Dict
+from typing import List, Sequence, Tuple, Optional, Literal, Dict
 
 import numpy as np
 import cv2
@@ -13,7 +13,7 @@ import imageio.v3 as iio
 import cv2
 import numpy as np
 
-# cv2.namedWindow("x (input) | y (target)", cv2.WINDOW_NORMAL)
+cv2.namedWindow("x (input) | y (target)", cv2.WINDOW_NORMAL)
 import torch
 from torch.utils.data import Dataset
 from torchvision import transforms as T
@@ -93,6 +93,21 @@ def _contact_indices(depth_paths: List[str], contact_max_m: float, far_clip_m: f
             idxs.append(i)
     return idxs
 
+def get_data_paths_from_base(base: str) -> Tuple[str, str, str]:
+    file_names = []
+    for root, dirs, files in os.walk(base):
+        for f in files:
+            if f.endswith('.npz') and not f.startswith('manifest'): #manifest is a name artifact from the depth patch rendering script
+                # Check if there's a corresponding extracted_ folder
+                extracted_folder_name = f"extracted_{f.split('.')[0]}"
+                extracted_folder_path = os.path.join(root, extracted_folder_name)
+                
+                if os.path.isdir(extracted_folder_path):
+                    file_names.append(f"{root}/{extracted_folder_name}")
+
+    # sort file names
+    file_names.sort()
+    return file_names
 
 class DepthToTouchDataset(Dataset):
     """
@@ -110,7 +125,7 @@ class DepthToTouchDataset(Dataset):
 
     def __init__(
         self,
-        base: str,
+        base: str | Sequence[str],
         cam_folder: Optional[str] = None,
         digit1_folder: Optional[str] = None,  # RIGHT
         digit2_folder: Optional[str] = None,  # LEFT
@@ -121,16 +136,19 @@ class DepthToTouchDataset(Dataset):
         subtract_background: bool = True,
         rotate_180: bool = True,
         use_colormap: bool = False,
-        resize_to: Optional[Tuple[int, int]] = None,  # (W, H). If None, keep native Digit size.
-        input_transform: Optional[T.Compose] = None,  # applied to depth image (PIL or tensor-ready)
-        target_transform: Optional[T.Compose] = None, # applied to Digit image
+        resize_to: Optional[Tuple[int, int]] = None,
+        input_transform: Optional[T.Compose] = None,
+        target_transform: Optional[T.Compose] = None,
     ):
         super().__init__()
-        base = str(base)
-        self.cam_folder = cam_folder or str(Path(base) / "cam_renders")
-        self.digit1_folder = digit1_folder or str(Path(base) / "digit1_frames")  # RIGHT
-        self.digit2_folder = digit2_folder or str(Path(base) / "digit2_frames")  # LEFT
 
+        # Normalize base(s) to a list
+        if isinstance(base, (str, Path)):
+            bases = get_data_paths_from_base(str(base))
+        else:
+            bases = []
+            for b in base:
+                bases.extend(get_data_paths_from_base(str(b)))
         self.contact_max_m = float(contact_max_m)
         self.far_clip_m = float(far_clip_m)
         self.side = side
@@ -140,62 +158,93 @@ class DepthToTouchDataset(Dataset):
         self.resize_to = resize_to
         self.subtract_background = subtract_background
 
-        # Default transforms (ToTensor in [0,1]); leave color normalization to caller if desired.
-        self.input_transform = input_transform
-        self.target_transform = target_transform
-        if self.input_transform is None:
-            self.input_transform = T.ToTensor()  # handles 1- or 3-channel PIL/ndarray
-        if self.target_transform is None:
-            self.target_transform = T.ToTensor()
+        # Default transforms
+        self.input_transform = input_transform or T.ToTensor()
+        self.target_transform = target_transform or T.ToTensor()
 
-        # ---- Load manifest for recon_index and fitness ----
-        manifest_path = Path(self.cam_folder) / "manifest.npz"
-        if manifest_path.exists():
-            self.manifest = np.load(manifest_path)
-            print(f"[dataset] loaded manifest from {manifest_path}")
-            # Debug: print available keys
-            print(f"[dataset] manifest keys: {list(self.manifest.keys())}")
-        else:
-            self.manifest = None
-            print(f"[dataset] no manifest found at {manifest_path}")
-
-        # ---- Gather file lists ----
-        self.left_depth_paths  = list_depth_files(self.cam_folder,  "cam_left")
-        self.right_depth_paths = list_depth_files(self.cam_folder,  "cam_right")
-        self.digit2_paths = sorted(glob(os.path.join(self.digit2_folder, "*")))  # LEFT
-        self.digit1_paths = sorted(glob(os.path.join(self.digit1_folder, "*")))  # RIGHT
-
-        # Align lengths defensively
-        n_left  = _safe_min_len(len(self.left_depth_paths),  len(self.digit2_paths))
-        n_right = _safe_min_len(len(self.right_depth_paths), len(self.digit1_paths))
-        self.left_depth_paths  = self.left_depth_paths[:n_left]
-        self.digit2_paths      = self.digit2_paths[:n_left]
-        self.right_depth_paths = self.right_depth_paths[:n_right]
-        self.digit1_paths      = self.digit1_paths[:n_right]
-
-        # ---- Compute contact indices (scan once) ----
-        L_idx = _contact_indices(self.left_depth_paths,  self.contact_max_m, self.far_clip_m)
-        R_idx = _contact_indices(self.right_depth_paths, self.contact_max_m, self.far_clip_m)
-
-        if self.require_both_contact:
-            valid_frame_idxs = sorted(set(L_idx) & set(R_idx))
-        else:
-            # Per-side logic: we'll validate again when building the (side,idx) pairs.
-            valid_frame_idxs = sorted(set(L_idx) | set(R_idx))
-
-        # ---- Build (side, i) sample list ----
+        # ---- Storage for concatenated data ----
+        self.left_depth_paths_all  = []
+        self.right_depth_paths_all = []
+        self.digit2_paths_all = []  # LEFT
+        self.digit1_paths_all = []  # RIGHT
         self.samples: List[Tuple[str, int]] = []
-        for i in valid_frame_idxs:
-            if self.side in ("left", "both") and i < n_left and (not self.require_both_contact and i in L_idx or self.require_both_contact):
-                self.samples.append(("left", i))
-            if self.side in ("right", "both") and i < n_right and (not self.require_both_contact and i in R_idx or self.require_both_contact):
-                self.samples.append(("right", i))
+        self.manifests = []  # Optional: store all manifests for reference
+        self.iteration_sizes = {}  # number of samples per base per sensor side
+        # ---- Iterate over all bases ----
+        for base_path in bases:
+            print(f"[dataset] found data folder: {base_path}")
+            cam_dir    = cam_folder    or str(Path(base_path) / "cam_renders")
+            digit1_dir = digit1_folder or str(Path(base_path) / "digit1_frames")
+            digit2_dir = digit2_folder or str(Path(base_path) / "digit2_frames")
 
+            # Load manifest (optional)
+            manifest_path = Path(cam_dir) / "manifest.npz"
+            if manifest_path.exists():
+                manifest = np.load(manifest_path)
+                self.manifests.append(manifest)
+                print(f"[dataset] loaded manifest from {manifest_path}")
+                print(f"[dataset] manifest keys: {list(manifest.keys())}")
+            else:
+                print(f"[dataset] no manifest found at {manifest_path}")
+
+            # Gather files
+            left_depth_paths  = list_depth_files(cam_dir,  "cam_left")
+            right_depth_paths = list_depth_files(cam_dir,  "cam_right")
+            digit2_paths = sorted(glob(os.path.join(digit2_dir, "*")))
+            digit1_paths = sorted(glob(os.path.join(digit1_dir, "*")))
+
+            # Defensive alignment
+            n_left  = _safe_min_len(len(left_depth_paths),  len(digit2_paths))
+            n_right = _safe_min_len(len(right_depth_paths), len(digit1_paths))
+            left_depth_paths  = left_depth_paths[:n_left]
+            digit2_paths      = digit2_paths[:n_left]
+            right_depth_paths = right_depth_paths[:n_right]
+            digit1_paths      = digit1_paths[:n_right]
+
+            # Compute contact indices
+            L_idx = _contact_indices(left_depth_paths,  self.contact_max_m, self.far_clip_m)
+            R_idx = _contact_indices(right_depth_paths, self.contact_max_m, self.far_clip_m)
+            if self.require_both_contact:
+                valid_frame_idxs = sorted(set(L_idx) & set(R_idx))
+            else:
+                valid_frame_idxs = sorted(set(L_idx) | set(R_idx))
+
+            # Offset indices for concatenation
+            left_offset  = len(self.left_depth_paths_all)
+            right_offset = len(self.right_depth_paths_all)
+
+            # Append paths
+            self.left_depth_paths_all.extend(left_depth_paths)
+            self.right_depth_paths_all.extend(right_depth_paths)
+            self.digit2_paths_all.extend(digit2_paths)
+            self.digit1_paths_all.extend(digit1_paths)
+
+            # Build sample list with global indexing
+            for i in valid_frame_idxs:
+                if self.side in ("left", "both") and i < n_left and (
+                    not self.require_both_contact and i in L_idx or self.require_both_contact
+                ):
+                    self.samples.append(("left", left_offset + i,i,base_path))
+                if self.side in ("right", "both") and i < n_right and (
+                    not self.require_both_contact and i in R_idx or self.require_both_contact
+                ):
+                    self.samples.append(("right", right_offset + i,i,base_path))
+            
+            self.iteration_sizes[base_path] = {
+                "left": len([s for s in self.samples if s[0] == "left" and s[1] >= left_offset and s[1] < left_offset + n_left]),
+                "right": len([s for s in self.samples if s[0] == "right" and s[1] >= right_offset and s[1] < right_offset + n_right]),
+                "sum": len([s for s in self.samples if (s[1] >= left_offset and s[1] < left_offset + n_left) or (s[1] >= right_offset and s[1] < right_offset + n_right)]),
+            }
+
+        # ---- Final consistency checks ----
         if len(self.samples) == 0:
             raise RuntimeError(
-                "No samples after contact filtering. "
+                "No samples after contact filtering across all bases. "
                 f"Check folders and thresholds (contact_max_m={self.contact_max_m}, require_both_contact={self.require_both_contact})."
             )
+
+        print(f"[dataset] total samples across all bases: {len(self.samples)}")
+
 
     def subtract_background_rgb(self, y: torch.Tensor, y_bg: torch.Tensor | None) -> torch.Tensor:
         """
@@ -216,22 +265,21 @@ class DepthToTouchDataset(Dataset):
         m = diff.max()
         return (diff / m) if (m is not None and float(m) > 0) else diff
     
-    def get_original_nth_bg_by_side(self, nth: int = 3) -> dict:
+    def get_original_nth_bg_by_side(self, nth: int = 3,base_path =None) -> dict:
         """
-        Load the Nth (1-based) Digit frame per side from the ORIGINAL file lists,
+        Load the Nth (1-based counting) Digit frame per side from the ORIGINAL file lists,
         ignoring contact filtering. Returns {('left',): y_left, ('right',): y_right}
         where y_* are [3,H,W] float tensors in [0,1], on CPU, with the same
         preprocessing as in DepthToTouchDataset.__getitem__ for 'y'.
         """
         from PIL import Image
 
-        idx = nth - 1  # 0-based
+        global_idx = nth - 1  # 0-based
         bg = {}
 
         # Helper to load one side with dataset's target transform & sizing
         def _load_digit_as_tensor(digit_path: str):
             digit_img = Image.open(digit_path).convert("RGB")
-            # IMPORTANT: match __getitem__: there is NO rotate_180 on digit (commented out)
             if self.resize_to is not None:
                 W, H = self.resize_to
                 digit_img = digit_img.resize((W, H), Image.BILINEAR)
@@ -239,12 +287,14 @@ class DepthToTouchDataset(Dataset):
             return self.target_transform(digit_img).detach().cpu()
 
         # LEFT uses digit2_paths
-        if hasattr(self, "digit2_paths") and 0 <= idx < len(self.digit2_paths):
-            bg[("left",)] = _load_digit_as_tensor(self.digit2_paths[idx])
+        if hasattr(self, "digit2_paths") and 0 <= global_idx < len(self.digit2_paths_all):
+            digit2_path = f"{base_path}/digit2_frames/{os.path.basename(self.digit2_paths_all[global_idx])}"
+            bg[("left",)] = _load_digit_as_tensor(digit2_path)
 
         # RIGHT uses digit1_paths
-        if hasattr(self, "digit1_paths") and 0 <= idx < len(self.digit1_paths):
-            bg[("right",)] = _load_digit_as_tensor(self.digit1_paths[idx])
+        if hasattr(self, "digit1_paths") and 0 <= global_idx < len(self.digit1_paths_all):
+            digit1_path = f"{base_path}/digit1_frames/{os.path.basename(self.digit1_paths_all[global_idx])}"
+            bg[("right",)] = _load_digit_as_tensor(digit1_path)
 
         return bg
     
@@ -252,14 +302,14 @@ class DepthToTouchDataset(Dataset):
         return len(self.samples)
 
     def __getitem__(self, idx: int):
-        side, i = self.samples[idx]
+        side, i, index_in_set,set_path = self.samples[idx]
 
         if side == "left":
-            depth_path = self.left_depth_paths[i]
-            digit_path = self.digit2_paths[i]  # LEFT = digit2
+            depth_path = self.left_depth_paths_all[i]
+            digit_path = self.digit2_paths_all[i]  # LEFT = digit2
         else:
-            depth_path = self.right_depth_paths[i]
-            digit_path = self.digit1_paths[i]  # RIGHT = digit1
+            depth_path = self.right_depth_paths_all[i]
+            digit_path = self.digit1_paths_all[i]  # RIGHT = digit1
 
         # --- Load and normalize depth (H,W) -> (C,H,W) tensor ---
         d_m = read_depth_png(depth_path, far_clip_m=self.far_clip_m)
@@ -292,7 +342,7 @@ class DepthToTouchDataset(Dataset):
         x = self.input_transform(depth_img)   # [1 or 3, H, W], float in [0,1]
         y = self.target_transform(digit_img)  # [3, H, W], float in [0,1]
         if self.subtract_background:
-            y_bg = self.get_original_nth_bg_by_side(nth=3).get((side,), None)
+            y_bg = self.get_original_nth_bg_by_side(nth=3, base_path=set_path).get((side,), None)
             y = self.subtract_background_rgb(y, y_bg)  # bg-subtracted
 
         # --- Build metadata dict ---
@@ -306,23 +356,26 @@ class DepthToTouchDataset(Dataset):
         )
 
         # --- Add recon_index and fitness from manifest if available ---
-        if self.manifest is not None:
+        # get set index based on set_path in self.manifests
+        set_index = None
+        for mi, mpath in enumerate(self.manifests):
+            if set_path in str(mpath):
+                set_index = mi
+                break
+        manifest= self.manifests[set_index]
+        if manifest is not None:
             try:
                 # Assuming manifest has arrays indexed by frame number
-                # Common keys might be: 'recon_index', 'fitness', 'poses', 'fitnesses'S
-                # Adjust these key names based on your actual manifest structure
-                if 'recon_index' in self.manifest and i < len(self.manifest['recon_index']):
-                    meta['recon_index'] = int(self.manifest['recon_index'][i])
-                elif 'recon_index' in self.manifest and i < len(self.manifest['recon_index']):
-                    meta['recon_index'] = int(self.manifest['recon_index'][i])
+                meta['set_path'] = set_path
+                meta['set_index']  = set_index
+                if 'recon_index' in manifest.keys() and index_in_set < len(manifest['recon_index']):
+                    meta['recon_index'] = int(manifest['recon_index'][index_in_set])
                 
-                if 'fitness' in self.manifest and i < len(self.manifest['fitness']):
-                    meta['fitness'] = float(self.manifest['fitness'][i])
-                elif 'fitnesses' in self.manifest and i < len(self.manifest['fitnesses']):
-                    meta['fitness'] = float(self.manifest['fitnesses'][i])
+                if 'fitness' in manifest.keys() and index_in_set < len(manifest['fitness']):
+                    meta['fitness'] = float(manifest['fitness'][index_in_set])
                 
-                if 'pose_source' in self.manifest and i < len(self.manifest['pose_source']):
-                    meta['pose_source'] = str(self.manifest['pose_source'][i])
+                if 'pose_source' in manifest.keys() and index_in_set < len(manifest['pose_source']):
+                    meta['pose_source'] = str(manifest['pose_source'][index_in_set])
             except (IndexError, KeyError, ValueError) as e:
                 # If there's an issue accessing manifest data, just skip adding these fields
                 pass
@@ -332,7 +385,7 @@ class DepthToTouchDataset(Dataset):
 
 # ---------- tiny smoke test (optional) ----------
 if __name__ == "__main__":
-    base = "/mnt/dataset_drive/ayad/data/recordings/soft_objects/Strawberry_5/extracted_recording_1760002816"
+    base = "/mnt/dataset_drive/ayad/data/recordings/soft_strawberries"
     ds = DepthToTouchDataset(
         base=base,
         contact_max_m=0.04,

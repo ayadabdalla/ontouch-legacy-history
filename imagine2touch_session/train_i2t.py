@@ -1,14 +1,11 @@
 #!/usr/bin/env python3
 """
-Train a Depth→Touch image translation model on the frames you visualized.
+Train a Depth→Touch image model
 
 - Loads frames via DepthToTouchDataset (contact-filtered, rotated, normalized depth).
 - Splits into train/val/test.
 - Trains a small UNet to predict Digit RGB from depth input (1ch or 3ch Turbo).
 - Saves best checkpoint + sample predictions each epoch.
-
-Requirements (same as your viewer/dataset):
-  python>=3.9, torch, torchvision, numpy, pillow, opencv-python, imageio
 
 Usage (example):
   python train_depth2touch.py \
@@ -288,7 +285,7 @@ def main():
         name=outdir.name,  # Use the output directory name as the run name
     )
 
-    # Build dataset (same preprocessing as your viewer)
+    # Build dataset
     ds_full = DepthToTouchDataset(
         base=args.base,
         contact_max_m=args.contact_max_m,

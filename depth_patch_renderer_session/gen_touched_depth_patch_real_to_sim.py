@@ -39,6 +39,7 @@ def main():
 
     # sort file names
     file_names.sort()
+    file_names = ["/mnt/dataset_drive/ayad/data/recordings/soft_strawberries/Strawberry_6/extracted_recording_1761476531"] #TODO:: remove
     for file_name in file_names:
         cfg.TRAJ_PATH = os.path.join(file_name, "robot_joint_states/robot_joint_states.npy")
         cfg.RECON_PATH = os.path.join(file_name, "reconstructor_output/reconstructor_output.npy")

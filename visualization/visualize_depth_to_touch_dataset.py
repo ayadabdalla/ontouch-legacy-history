@@ -39,12 +39,12 @@ def get_original_nth_bg_by_side(ds, nth: int = 3) -> dict:
         return ds.target_transform(digit_img).detach().cpu()
 
     # LEFT uses digit2_paths
-    if hasattr(ds, "digit2_paths") and 0 <= idx < len(ds.digit2_paths):
-        bg[("left",)] = _load_digit_as_tensor(ds.digit2_paths[idx])
+    if hasattr(ds, "digit2_paths_all") and 0 <= idx < len(ds.digit2_paths_all):
+        bg[("left",)] = _load_digit_as_tensor(ds.digit2_paths_all[idx])
 
     # RIGHT uses digit1_paths
-    if hasattr(ds, "digit1_paths") and 0 <= idx < len(ds.digit1_paths):
-        bg[("right",)] = _load_digit_as_tensor(ds.digit1_paths[idx])
+    if hasattr(ds, "digit1_paths_all") and 0 <= idx < len(ds.digit1_paths_all):
+        bg[("right",)] = _load_digit_as_tensor(ds.digit1_paths_all[idx])
 
     return bg
 
@@ -246,14 +246,6 @@ def save_grid(ds: DepthToTouchDataset, out_path: Path, num: int = 12, cols: int 
 
 def main():
     args = OmegaConf.load("conf/data_visualizer.yaml")
-    # look for folder starting with "extracted" in args.base if args.base last part is not "extracted*"
-    p = Path(args.base)
-    if not p.name.startswith("extracted"):
-        extracted_dirs = list(p.glob("extracted*"))
-        if len(extracted_dirs) == 0:
-            raise ValueError(f"No 'extracted*' directory found in {p}")
-        args.base = str(extracted_dirs[0])
-        print(f"[info] using extracted dir: {args.base}")
     ds = DepthToTouchDataset(
         base=args.base,
         contact_max_m=args.contact_max_m,

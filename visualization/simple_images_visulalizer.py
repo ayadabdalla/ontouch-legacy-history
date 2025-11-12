@@ -9,6 +9,9 @@ def load_images_from_folder(folder):
         img_path = os.path.join(folder, filename)
         if os.path.isfile(img_path):
             img = cv2.imread(img_path)
+            if "rs" in img_path:
+                # convert BGR to RGB
+                img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
             if img is not None:
                 images.append(img)
     return images
