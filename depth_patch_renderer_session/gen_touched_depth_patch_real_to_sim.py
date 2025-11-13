@@ -150,10 +150,9 @@ def main():
         with launch_passive(model, data) as viewer:
             start = time.time()
             next_tick = start + frame_dt
-            iq = 0
-            ir = 0
-            ig = 0
-            it = 0  # reconstructor index
+            iq = -1
+            ig = -1
+            it = -1  # reconstructor index
             last_log = start
 
             # keep last pose info for occasional logs
@@ -165,7 +164,6 @@ def main():
                 now = time.time()
                 if now >= next_tick:
                     iq = (iq + 1) % Tq
-                    if Tr > 0: ir = (ir + 1) % Tr
                     if Tg > 0: ig = (ig + 1) % Tg
                     if Tr > 0:
                         it = (it + 1) % Tr

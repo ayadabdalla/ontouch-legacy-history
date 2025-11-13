@@ -12,66 +12,6 @@ cv2.namedWindow("Depth (Turbo)  |  Digit diff  |  Digit (signal)  |  Digit BG (r
 # make sure this import matches where you saved the dataset class
 from datasets.ontouch_dataset import DepthToTouchDataset
 
-def group_key(meta: dict) -> tuple:
-    """Group frames only by camera side."""
-    return (meta.get("side"),)
-
-def get_original_nth_bg_by_side(ds, nth: int = 3) -> dict:
-    """
-    Load the Nth (1-based) Digit frame per side from the ORIGINAL file lists,
-    ignoring contact filtering. Returns {('left',): y_left, ('right',): y_right}
-    where y_* are [3,H,W] float tensors in [0,1], on CPU, with the same
-    preprocessing as in DepthToTouchDataset.__getitem__ for 'y'.
-    """
-    from PIL import Image
-
-    idx = nth - 1  # 0-based
-    bg = {}
-
-    # Helper to load one side with dataset's target transform & sizing
-    def _load_digit_as_tensor(digit_path: str):
-        digit_img = Image.open(digit_path).convert("RGB")
-        # IMPORTANT: match __getitem__: there is NO rotate_180 on digit (commented out)
-        if ds.resize_to is not None:
-            W, H = ds.resize_to
-            digit_img = digit_img.resize((W, H), Image.BILINEAR)
-        # target_transform defaults to ToTensor() -> [3,H,W] in [0,1]
-        return ds.target_transform(digit_img).detach().cpu()
-
-    # LEFT uses digit2_paths
-    if hasattr(ds, "digit2_paths_all") and 0 <= idx < len(ds.digit2_paths_all):
-        bg[("left",)] = _load_digit_as_tensor(ds.digit2_paths_all[idx])
-
-    # RIGHT uses digit1_paths
-    if hasattr(ds, "digit1_paths_all") and 0 <= idx < len(ds.digit1_paths_all):
-        bg[("right",)] = _load_digit_as_tensor(ds.digit1_paths_all[idx])
-
-    return bg
-
-
-
-
-def subtract_background_rgb(y: torch.Tensor, y_bg: torch.Tensor | None) -> torch.Tensor:
-    """
-    Background-subtract Digit RGB: returns abs-diff in [0,1], shape [3,H,W].
-    """
-    if y_bg is None:
-        return y
-    if y.shape[-2:] != y_bg.shape[-2:]:
-        # resize bg to match y
-        y_bg = torch.from_numpy(
-            cv2.resize(
-                y_bg.permute(1, 2, 0).numpy(),
-                (y.shape[2], y.shape[1]),
-                interpolation=cv2.INTER_LINEAR,
-            )
-        ).permute(2, 0, 1)
-    diff = (y - y_bg.to(y.device, dtype=y.dtype)).abs()
-    m = diff.max()
-    return (diff / m) if (m is not None and float(m) > 0) else diff
-
-
-
 def tensor_to_bgr_depth(x: torch.Tensor) -> np.ndarray:
     """
     Convert depth tensor [1,H,W] or [3,H,W] in [0,1] to BGR uint8 for display.
@@ -108,32 +48,71 @@ def put_label(img: np.ndarray, text: str) -> np.ndarray:
     Creates a new image with an extra band for the text.
     """
     font = cv2.FONT_HERSHEY_SIMPLEX
-    scale = 0.4
+    scale = 0.3
     thickness = 1
-    pad_v = 6  # vertical padding
-    pad_h = 10 # horizontal padding
+    pad_v = 10  # Vertical padding
+    pad_h = 20  # Increased horizontal padding
 
-    (tw, th), _ = cv2.getTextSize(text, font, scale, thickness)
-    text_height = th + 2 * pad_v
+    # Calculate text height dynamically based on the number of lines
+    lines = text.split("\n")
+    (tw, th), _ = cv2.getTextSize("A", font, scale, thickness)  # Get height of one line
+    text_height = len(lines) * (th + pad_v) + pad_v  # Total height for all lines
 
-    # create white (or black) background for text band
+    # Create white (or black) background for text band
     H, W = img.shape[:2]
     band = np.full((text_height, W, 3), 255, dtype=np.uint8)  # white band
 
-    # center text horizontally
-    text_x = max(pad_h, (W - tw) // 2)
-    text_y = text_height - pad_v
+    # Render each line of text
+    text_y = pad_v
+    for line in lines:
+        # Ensure text fits within the band width
+        text_width = cv2.getTextSize(line, font, scale, thickness)[0][0]
+        text_x = max(pad_h, (W - text_width) // 2)
+        cv2.putText(band, line, (text_x, text_y), font, scale, (0, 0, 0), thickness, cv2.LINE_AA)
+        text_y += th + pad_v  # Move to the next line
 
-    cv2.putText(band, text, (text_x, text_y), font, scale, (0, 0, 0), thickness, cv2.LINE_AA)
-
-    # stack image on top of the text band
+    # Stack image on top of the text band
     out = np.vstack([img, band])
     return out
 
+def preprocess_display_data(ds: DepthToTouchDataset, sample_index: int):
+    x, y, meta = ds[sample_index]
 
-def interactive_view(ds: DepthToTouchDataset, max_show: int = 24) -> None:
-    # uses your helper that picks the 3rd frame per group/side as the reference background
-    bg_cache = get_original_nth_bg_by_side(ds, nth=3)
+    # depth unchanged
+    depth_bgr = tensor_to_bgr_depth(x)
+
+    # background reference (fixed, from cache)
+    y_bg = meta.get("background")
+
+    # 2) difference, 3) raw signal, 4) reference BG
+    y_sub = ds.subtract_background_rgb(y, y_bg)
+    diff_bgr   = tensor_to_bgr_rgb(y_sub)                 # 2nd
+    signal_bgr = tensor_to_bgr_rgb(y)                     # 3rd
+    bg_bgr     = tensor_to_bgr_rgb(y_bg) if y_bg is not None else np.zeros_like(signal_bgr)  # 4th
+
+    # match sizes across all four tiles
+    H = min(depth_bgr.shape[0], diff_bgr.shape[0], signal_bgr.shape[0], bg_bgr.shape[0])
+    W = min(depth_bgr.shape[1], diff_bgr.shape[1], signal_bgr.shape[1], bg_bgr.shape[1])
+    depth_bgr  = cv2.resize(depth_bgr,  (W, H), interpolation=cv2.INTER_AREA)
+    diff_bgr   = cv2.resize(diff_bgr,   (W, H), interpolation=cv2.INTER_AREA)
+    signal_bgr = cv2.resize(signal_bgr, (W, H), interpolation=cv2.INTER_AREA)
+    bg_bgr     = cv2.resize(bg_bgr,     (W, H), interpolation=cv2.INTER_AREA)
+
+    # labels: 1) Depth, 2) Δ, 3) signal, 4) reference background
+    depth_bgr  = put_label(depth_bgr,  f"Depth  |  side={meta['side']}  frame={meta['frame_idx']}")
+    diff_bgr   = put_label(diff_bgr,   "Digit (abs diff)")
+    signal_bgr = put_label(signal_bgr, f"Digit (signal)")
+    bg_bgr     = put_label(bg_bgr,     "Digit BG (ref)" if y_bg is not None else "Digit BG (ref missing)")
+
+    panel = cv2.hconcat([depth_bgr, diff_bgr, signal_bgr, bg_bgr])
+    # add all metadata as text below the panel
+    meta_texts = [f"{k}: {v}" for k, v in meta.items() if k not in ['background']]
+    meta_text = "\n".join(meta_texts)
+    panel = put_label(panel, meta_text)
+    return panel
+
+
+def online_view(ds: DepthToTouchDataset, max_show: int = 24) -> None:
 
     print(f"[viewer] dataset size: {len(ds)}")
     indices = list(range(len(ds)))
@@ -141,37 +120,8 @@ def interactive_view(ds: DepthToTouchDataset, max_show: int = 24) -> None:
     shown = 0
 
     for i in indices:
-        x, y, meta = ds[i]
 
-        # depth unchanged
-        depth_bgr = tensor_to_bgr_depth(x)
-
-        # background reference (fixed, from cache)
-        k = group_key(meta)
-        y_bg = bg_cache.get(k)
-
-        # 2) difference, 3) raw signal, 4) reference BG
-        y_sub = subtract_background_rgb(y, y_bg)
-        diff_bgr   = tensor_to_bgr_rgb(y_sub)                 # 2nd
-        signal_bgr = tensor_to_bgr_rgb(y)                     # 3rd
-        bg_bgr     = tensor_to_bgr_rgb(y_bg) if y_bg is not None else np.zeros_like(signal_bgr)  # 4th
-
-        # match sizes across all four tiles
-        H = min(depth_bgr.shape[0], diff_bgr.shape[0], signal_bgr.shape[0], bg_bgr.shape[0])
-        W = min(depth_bgr.shape[1], diff_bgr.shape[1], signal_bgr.shape[1], bg_bgr.shape[1])
-        depth_bgr  = cv2.resize(depth_bgr,  (W, H), interpolation=cv2.INTER_AREA)
-        diff_bgr   = cv2.resize(diff_bgr,   (W, H), interpolation=cv2.INTER_AREA)
-        signal_bgr = cv2.resize(signal_bgr, (W, H), interpolation=cv2.INTER_AREA)
-        bg_bgr     = cv2.resize(bg_bgr,     (W, H), interpolation=cv2.INTER_AREA)
-
-        # labels: 1) Depth, 2) Δ, 3) signal, 4) reference background
-        depth_bgr  = put_label(depth_bgr,  f"Depth  |  side={meta['side']}  frame={meta['frame_idx']}")
-        diff_bgr   = put_label(diff_bgr,   "Digit (abs diff)")
-        signal_bgr = put_label(signal_bgr, "Digit (signal)")
-        bg_bgr     = put_label(bg_bgr,     "Digit BG (ref)" if y_bg is not None else "Digit BG (ref missing)")
-
-        panel = cv2.hconcat([depth_bgr, diff_bgr, signal_bgr, bg_bgr])
-
+        panel = preprocess_display_data(ds, i)
         cv2.imshow("Depth (Turbo)  |  Digit diff  |  Digit (signal)  |  Digit BG (ref)", panel)
         key = cv2.waitKey(0)
         if key == 27:  # ESC
@@ -182,66 +132,6 @@ def interactive_view(ds: DepthToTouchDataset, max_show: int = 24) -> None:
             break
 
     cv2.destroyAllWindows()
-
-
-def save_grid(ds: DepthToTouchDataset, out_path: Path, num: int = 12, cols: int = 4) -> None:
-    import math
-    bg_cache = get_original_nth_bg_by_side(ds, nth=3)
-
-    idxs = list(range(len(ds)))
-    random.shuffle(idxs)
-    idxs = idxs[:num]
-
-    rows = math.ceil(num / cols)
-
-    # size using Digit tile
-    _, y0, _ = ds[idxs[0]]
-    tile_h, tile_w = y0.shape[1], y0.shape[2]
-
-    # each sample now uses 4 rows: Depth, Digit Δ, Digit (signal), Digit BG (ref)
-    canvas = np.zeros((rows * 4 * tile_h, cols * tile_w, 3), dtype=np.uint8)
-
-    for k_idx, ds_idx in enumerate(idxs):
-        r, c = divmod(k_idx, cols)
-        x, y, meta = ds[ds_idx]
-
-        # tiles
-        depth_bgr  = cv2.resize(tensor_to_bgr_depth(x), (tile_w, tile_h), interpolation=cv2.INTER_AREA)
-
-        k = group_key(meta)
-        y_bg = bg_cache.get(k)
-        y_sub = subtract_background_rgb(y, y_bg)
-
-        diff_bgr   = cv2.resize(tensor_to_bgr_rgb(y_sub), (tile_w, tile_h), interpolation=cv2.INTER_AREA)
-        signal_bgr = cv2.resize(tensor_to_bgr_rgb(y),     (tile_w, tile_h), interpolation=cv2.INTER_AREA)
-        bg_bgr     = cv2.resize(
-            tensor_to_bgr_rgb(y_bg) if y_bg is not None else np.zeros_like(signal_bgr),
-            (tile_w, tile_h),
-            interpolation=cv2.INTER_AREA
-        )
-
-        depth_bgr  = put_label(depth_bgr,  f"Depth  |  side={meta['side']}  #{meta['frame_idx']}")
-        diff_bgr   = put_label(diff_bgr,   "Digit Δ (abs diff)")
-        signal_bgr = put_label(signal_bgr, "Digit (signal)")
-        bg_bgr     = put_label(bg_bgr,     "Digit BG (ref, 3rd)" if y_bg is not None else "Digit BG (ref missing)")
-
-        # row bands for this sample
-        r0 = (r * 4) * tile_h
-        r1 = r0 + tile_h
-        r2 = r1 + tile_h
-        r3 = r2 + tile_h
-        r4 = r3 + tile_h
-        c0 = c * tile_w
-        c1 = c0 + tile_w
-
-        canvas[r0:r1, c0:c1] = depth_bgr
-        canvas[r1:r2, c0:c1] = diff_bgr
-        canvas[r2:r3, c0:c1] = signal_bgr
-        canvas[r3:r4, c0:c1] = bg_bgr
-
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    cv2.imwrite(str(out_path), canvas)
-    print(f"[grid] saved to: {out_path}")
 
 
 def main():
@@ -258,10 +148,7 @@ def main():
         resize_to=tuple(args.resize),
     )
 
-    if args.grid:
-        save_grid(ds, Path(args.grid), num=min(len(ds), 12), cols=4)
-    else:
-        interactive_view(ds, max_show=args.max_show)
+    online_view(ds, max_show=args.max_show)
 
 
 if __name__ == "__main__":

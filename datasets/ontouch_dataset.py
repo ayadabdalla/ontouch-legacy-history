@@ -287,12 +287,12 @@ class DepthToTouchDataset(Dataset):
             return self.target_transform(digit_img).detach().cpu()
 
         # LEFT uses digit2_paths
-        if hasattr(self, "digit2_paths") and 0 <= global_idx < len(self.digit2_paths_all):
+        if hasattr(self, "digit2_paths_all") and 0 <= global_idx < len(self.digit2_paths_all):
             digit2_path = f"{base_path}/digit2_frames/{os.path.basename(self.digit2_paths_all[global_idx])}"
             bg[("left",)] = _load_digit_as_tensor(digit2_path)
 
         # RIGHT uses digit1_paths
-        if hasattr(self, "digit1_paths") and 0 <= global_idx < len(self.digit1_paths_all):
+        if hasattr(self, "digit1_paths_all") and 0 <= global_idx < len(self.digit1_paths_all):
             digit1_path = f"{base_path}/digit1_frames/{os.path.basename(self.digit1_paths_all[global_idx])}"
             bg[("right",)] = _load_digit_as_tensor(digit1_path)
 
@@ -341,8 +341,8 @@ class DepthToTouchDataset(Dataset):
         # --- To tensors ---
         x = self.input_transform(depth_img)   # [1 or 3, H, W], float in [0,1]
         y = self.target_transform(digit_img)  # [3, H, W], float in [0,1]
+        y_bg = self.get_original_nth_bg_by_side(nth=3, base_path=set_path).get((side,), None)
         if self.subtract_background:
-            y_bg = self.get_original_nth_bg_by_side(nth=3, base_path=set_path).get((side,), None)
             y = self.subtract_background_rgb(y, y_bg)  # bg-subtracted
 
         # --- Build metadata dict ---
@@ -366,6 +366,7 @@ class DepthToTouchDataset(Dataset):
         if manifest is not None:
             try:
                 # Assuming manifest has arrays indexed by frame number
+                meta['background'] = y_bg
                 meta['set_path'] = set_path
                 meta['set_index']  = set_index
                 if 'recon_index' in manifest.keys() and index_in_set < len(manifest['recon_index']):
@@ -403,7 +404,6 @@ if __name__ == "__main__":
         print("x:", x.shape, x.dtype, x.min().item(), x.max().item())
         print("y:", y.shape, y.dtype, y.min().item(), y.max().item())
         print("meta:", meta)
-        # display both images side-by-side using OpenCV
 
         x_img = x[0].cpu().numpy() if x.shape[0] == 1 else x.permute(1, 2, 0).cpu().numpy()
         y_img = y.permute(1, 2, 0).cpu().numpy()
@@ -417,6 +417,7 @@ if __name__ == "__main__":
         y_img = (y_img * 255).astype(np.uint8)
 
         combined = np.hstack((x_img, y_img))
+        # display both images side-by-side using OpenCV
         cv2.imshow("x (input) | y (target)", combined)
         cv2.waitKey(0)
         cv2.destroyAllWindows()
