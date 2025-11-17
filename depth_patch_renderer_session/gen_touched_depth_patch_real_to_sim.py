@@ -27,19 +27,19 @@ def main():
     collection_dir = cfg.Parent_path
     file_names = []
     for root, dirs, files in os.walk(collection_dir):
-        for f in files:
-            if f.endswith('.npz') and not f.startswith('manifest'): #manifest is a name artifact from the depth patch rendering script
+        for dir in dirs:
+            if dir.startswith("extracted_"):
+                extracted_folder_path = os.path.join(root, dir)
                 # Check if there's a corresponding extracted_ folder
-                extracted_folder_name = f"extracted_{f.split('.')[0]}"
-                extracted_folder_path = os.path.join(root, extracted_folder_name)
                 if os.path.isdir(f"{extracted_folder_path}/cam_renders"):
-                    continue
+                    # if the directory is not empty,
+                    if os.listdir(f"{extracted_folder_path}/cam_renders"):
+                        continue
                 if os.path.isdir(extracted_folder_path):
                     file_names.append(extracted_folder_path)
 
     # sort file names
     file_names.sort()
-    file_names = ["/mnt/dataset_drive/ayad/data/recordings/soft_strawberries/Strawberry_6/extracted_recording_1761476531"] #TODO:: remove
     for file_name in file_names:
         cfg.TRAJ_PATH = os.path.join(file_name, "robot_joint_states/robot_joint_states.npy")
         cfg.RECON_PATH = os.path.join(file_name, "reconstructor_output/reconstructor_output.npy")

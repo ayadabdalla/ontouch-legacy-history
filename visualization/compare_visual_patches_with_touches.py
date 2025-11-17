@@ -246,6 +246,11 @@ def summarize_side(side_name, folder, cam_tag, far_clip_m=10.0):
 # ========== main ==========
 cfg = OmegaConf.load("conf/data_visualizer.yaml")
 base = cfg.base
+if not os.path.basename(base).startswith("extracted_"):
+    for item in os.listdir(base):
+        if item.startswith("extracted_") and os.path.isdir(os.path.join(base, item)):
+            base = os.path.join(base, item)
+            break
 cam_folder    = str(Path(base) / "cam_renders")
 digit1_folder = str(Path(base) / "digit1_frames")  # RIGHT
 digit2_folder = str(Path(base) / "digit2_frames")  # LEFT
@@ -284,5 +289,5 @@ show_samples(rgb_left, rgb_right,
              digit1_frames_images,  # RIGHT = digit1
              L_idx, R_idx,
              rotate_cam_180=True, rotate_depth_180=True,
-             max_show=300,
+             max_show=1000,
              require_both=True)

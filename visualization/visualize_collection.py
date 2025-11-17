@@ -111,6 +111,12 @@ def combine_images_grid(images, labels, grid_cols=3):
 if __name__ == "__main__":
     cfg = OmegaConf.load("conf/data_visualizer.yaml")
     experiment_path = cfg.base
+    # make sure experiment_path include the extracted_* folder, if not retrieve it from its child folders
+    if not os.path.basename(experiment_path).startswith("extracted_"):
+        for item in os.listdir(experiment_path):
+            if item.startswith("extracted_") and os.path.isdir(os.path.join(experiment_path, item)):
+                experiment_path = os.path.join(experiment_path, item)
+                break
     
     # Define all image sources
     image_sources = {

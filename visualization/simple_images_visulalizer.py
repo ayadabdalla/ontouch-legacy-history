@@ -19,8 +19,13 @@ def load_images_from_folder(folder):
 if __name__ == "__main__":
     cfg = OmegaConf.load("conf/data_visualizer.yaml")
     folder_path = cfg.base
+    if not os.path.basename(folder_path).startswith("extracted_"):
+        for item in os.listdir(folder_path):
+            if item.startswith("extracted_") and os.path.isdir(os.path.join(folder_path, item)):
+                folder_path = os.path.join(folder_path, item)
+                break
     images = load_images_from_folder(f"{folder_path}/{cfg.images_folder}")
-    
+
     if len(images) == 0:
         print("No images found or unable to load images.")
         exit(1)
