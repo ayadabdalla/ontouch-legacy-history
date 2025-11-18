@@ -4,6 +4,7 @@ import queue
 import signal
 import sys
 import threading
+from unittest import result
 import cv2
 import numpy as np
 from omegaconf import OmegaConf
@@ -12,6 +13,7 @@ import time
 from typing import List, Optional, Dict, Tuple
 import open3d as o3d
 import torch
+import json
 
 # repository dependencies
 from RoMa_session.RoMa_session import RoMaSession
@@ -82,6 +84,8 @@ class RobotInteractiveController:
         self.robot_url = self.cfg.robot_url
         self.digit_serials = self.cfg.DIGIT_SERIALS
         self.camera_extrinsics: Dict[str, np.ndarray] = {}
+        self.current_frame_idx = 0
+        self.force_start_frame_idx = None
 
         # Algorithms and models
         self.sam2_model_cfg = self.cfg.sam2_cfg.model_cfg
@@ -773,12 +777,14 @@ class RobotInteractiveController:
     def _record_frame(self):
         """Record current frame data from all cameras."""
         try:
+            #TODO:: record the stored index of starting the force controller, if it is enabled
             if self.enable_3D_pose_tracker and self.pose_reconstructor:
                 self.recordings["reconstructor_output"] = self.threed_object_poses
             self.recordings["timestamps"].append(time.time())
             self.recordings["robot_poses"].append(
                 self.robot.call("get_pose_matrix")["pose_matrix"]
             )
+
             self.recordings["robot_joint_states"].append(
                 self.robot.call("get_joint_position")["joint_positions"]
             )
@@ -845,6 +851,8 @@ class RobotInteractiveController:
                 except Exception as e:
                     print(f"Error getting frame from {key}: {e}")
                     self.recordings[f"digit{i+1}_frames"].append(None)
+
+            self.current_frame_idx += 1
 
         except Exception as e:
             print(f"Error recording frame: {e}")
@@ -1027,7 +1035,17 @@ class RobotInteractiveController:
 
     def _run_force_model(self):
         # this runs in the background thread
-        tactile_images = self.force_controller.run_model()
+        result = self.force_controller.run_model()
+        tactile_images = result.get("tactile_images", [])
+        force_logs = result.get("force_logs", [])
+        if self.force_start_frame_idx is not None:
+            for log_entry in force_logs:
+                log_entry["frame_index"] = self.force_start_frame_idx
+        if self.enable_recording:
+            if self.recordings is not None:
+                self.recordings.setdefault("force_logs", [])
+                self.recordings["force_logs"].extend(force_logs)
+        #tactile_images = self.force_controller.run_model()
         # hand the result back
         self._force_queue.put(tactile_images)
         self._force_running = False
@@ -1344,13 +1362,23 @@ class RobotInteractiveController:
                 return True
             # adjust gripper with force control
             elif key == ord("f"):  # Increase gripper force
+                # while True:
+                #     for i in range(10):
+                #         self._adjust_gripper(-self.cfg.GRIPPER_INCREMENT+np.random.uniform(-0.04,0.04))
+                #     for i in range(10):
+                #         self._adjust_gripper(self.cfg.GRIPPER_INCREMENT+np.random.uniform(-0.04,0.04))
+
                 # spawn thread, mark as running
-                self._force_thread = threading.Thread(
-                    target=self._run_force_model, daemon=True
-                )
-                self._force_running = True
-                self._force_thread.start()
-                print("*** Force model started in background ***")
+                self.force_start_frame_idx = self.current_frame_idx 
+                self._run_force_model()
+                # self._force_thread = threading.Thread(
+                #     target=self._run_force_model, daemon=True
+                # )
+                # self._force_running = True
+                # self._force_thread.start()
+                # #TODO:: store index of the current frame
+                # # print("*** Force model started in background ***")
+                # print(f"*** Force controller started at frame index {self.force_start_frame_idx} ***")
             elif key == ord("m"):
                 # go to mask centroid
                 if self.mask_centroid is None:
@@ -1531,6 +1559,22 @@ class RobotInteractiveController:
             # Save recordings
             np.savez_compressed(filename, **self.recordings)
             print(f"Recordings saved to {filename}")
+            try:
+                if "force_logs" in self.recordings:
+                    timestamp = time.strftime("%Y%m%d_%H%M%S")
+                    base, _ = os.path.splitext(filename)
+                    print(" Saving force logs JSON...", base)
+                    json_path = f"{base}_force_logs_{timestamp}.json"
+
+                    with open(json_path, "w") as f:
+                        json.dump(self.recordings["force_logs"], f, indent=4, allow_nan=True)
+
+                    print(f" Force logs JSON saved beside npz → {json_path}")
+                else:
+                    print(" No force logs found, skipping JSON save.")
+            except Exception as e:
+                print(f" Error saving force logs JSON: {e}")
+
 
         except Exception as e:
             print(f"Error saving recordings: {e}")
