@@ -1,6 +1,6 @@
 # OnTouch
 
-## Air Tower Server Configuration
+## Air Tower Server Configuration (optional based on project)
 
 1. Connect to the **UTN VPN**.  
 2. Edit your SSH config file using the nano command and add the following:
@@ -28,9 +28,9 @@
      ForwardX11 yes  
      ForwardX11Trusted yes  
 
-2. To connect to the desktop interface, run:
+2. To connect to the desktop interface:
 
-   ssh -N -f -C -D 1080 robot4@frankamachine  
+     192.168.104.1/desk - adapting according to system using.
 
 ---
 
@@ -52,7 +52,7 @@
    pip install -r requirements.txt  
 
 
-
+TODO: Document on directories and methods used
 
 
 
