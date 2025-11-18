@@ -3,7 +3,7 @@ import numpy as np
 import logging
 import glob
 import mujoco as mj
-from visual_patch_renderer_session.visual_patch_utils.file_readers_utils import recording_root_from_traj
+from depth_patch_renderer_session.visual_patch_utils.file_readers_utils import recording_root_from_traj
 
 # ------------------ gripper helpers ------------------
 
