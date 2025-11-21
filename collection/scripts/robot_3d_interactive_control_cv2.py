@@ -45,6 +45,7 @@ logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 logger.addHandler(logging.NullHandler())
 
+
 class RobotInteractiveController:
     """
     Interactive robot controller with camera visualization, optional recording, and SAM2 segmentation.
@@ -70,6 +71,10 @@ class RobotInteractiveController:
             cfg: Preloaded OmegaConf configuration object
         """
         self.cfg = cfg
+        self.force_mode = False
+        self.force_windows_cleared = False
+        
+
 
         # Feature toggles
         self.enable_3D_pose_tracker = self.cfg.enable_3D_pose_tracker
@@ -228,6 +233,7 @@ class RobotInteractiveController:
             # Initialize robot connection
             print("Connecting to robot...")
             self.robot = RPCClient(self.robot_url)
+         
 
             # Initialize cameras
             self._load_camera_extrinsics()
@@ -408,7 +414,79 @@ class RobotInteractiveController:
 
         try:
             while self.running:
-                # Process frames from all cameras
+                #FORCE MODE: only show active camera + digit frames
+                if self.force_mode:
+                    self.enable_recording = False 
+                    if not self.force_windows_cleared:
+                        cv2.destroyAllWindows()
+                        self.force_windows_cleared = True
+                        print("[Force Mode] Closed all camera/visualization windows.")
+
+                    # Show active camera
+                    if "rs_D435" in self.camera_images:      
+                        img = self.camera_images["rs_D435"]
+                        img_disp = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+                        cv2.imshow("ACTIVE_CAMERA", cv2.resize(img_disp, (640, 480)))
+
+                    # Show digit frames
+                    for i, digit in enumerate(self.digit_sensors.values()):
+                        try:
+                            frame = digit.get_frame_safe()
+                            cv2.imshow(f"ACTIVE_DIGIT_{i+1}", frame)
+                        except:
+                            pass
+                   
+                    # Check if force controller finished
+                    if self._force_running and not self._force_queue.empty():
+                        result = self._force_queue.get()
+                        print("*** Force controller finished ***")
+
+                        # Save ONLY force controller logs
+                        self._save_force_outputs(result)
+                        print("[Force Mode] Saved force outputs.")
+
+                        # Exit force mode
+                        self._force_running = False
+                        self.force_mode = False
+                        self.enable_recording = True     
+
+                        # Reset state
+                        self.force_windows_cleared = False
+
+                        print("[Force Mode] Refreshing camera frames...")
+                        time.sleep(0.2)  # Allow cameras to update
+                        
+                        try:
+                            # refresh Orbbec & RealSense frames one time
+                            if self.enable_orbbec:
+                                color, depth, _ = self.orbbec_camera.get_aligned_rgbd()
+                                self.camera_images["orbbec"] = color
+                                self.camera_depth_data["orbbec"] = depth
+
+                            if self.enable_realsense:
+                                for name, rs in self.realsense_cameras.items():
+                                    image, depth, scale = rs.get_aligned_rgbd()
+                                    self.camera_images[name] = image
+                                    self.camera_depth_data[name] = depth
+                                    self.camera_depth_data_scale[name] = scale
+                        except:
+                            pass
+
+                        print("[Force Mode] Reinitializing OpenCV windows...")
+                        time.sleep(0.2) 
+                        self._initialize_opencv_windows()
+                        continue
+
+
+                    # still allow quit or ESC
+                    key = cv2.waitKey(1) & 0xFF
+                    if key != 255:
+                        if not self._handle_keyboard_input(key):  # allow exit
+                            break
+
+                    # very small sleep so we don’t take 100% CPU
+                    time.sleep(0.005)
+                    continue  # skip all camera processing
                 try:
                     self._process_all_frames()
                 except Exception as e:
@@ -416,7 +494,7 @@ class RobotInteractiveController:
 
                 # Handle keyboard input
                 key = cv2.waitKey(1) & 0xFF
-                if key != 255:  # A key was pressed
+                if key != 255:
                     if not self._handle_keyboard_input(key):
                         break
 
@@ -425,9 +503,12 @@ class RobotInteractiveController:
         finally:
             self.cleanup()
 
+
     def _process_all_frames(self):
         """Process frames from all active cameras."""
         # Process Orbbec camera
+        if self.force_mode:
+            return
         if self.enable_orbbec:
             color_image, depth_data, orbbec_scale = (
                 self.orbbec_camera.get_aligned_rgbd()
@@ -1033,28 +1114,97 @@ class RobotInteractiveController:
         except Exception as e:
             print(f"Error in mouse callback: {e}")
 
+    # def _run_force_model(self):
+    #     # this runs in the background thread
+    #     result = self.force_controller.run_model()
+    #     tactile_images = result.get("tactile_images", [])
+    #     force_logs = result.get("force_logs", [])
+    #     if self.force_start_frame_idx is not None:
+    #         for log_entry in force_logs:
+    #             log_entry["frame_index"] = self.force_start_frame_idx
+    #     if self.enable_recording:
+    #         if self.recordings is not None:
+    #             self.recordings.setdefault("force_logs", [])
+    #             self.recordings["force_logs"].extend(force_logs)
+    #     #tactile_images = self.force_controller.run_model()
+    #     # hand the result back
+    #     self._force_queue.put(tactile_images)
+    #     self._force_running = False
+     
+  
     def _run_force_model(self):
-        # this runs in the background thread
+        print("[Force] Running force model...")
         result = self.force_controller.run_model()
+
+        # Expected fields from original force controller
         tactile_images = result.get("tactile_images", [])
         force_logs = result.get("force_logs", [])
-        if self.force_start_frame_idx is not None:
-            for log_entry in force_logs:
-                log_entry["frame_index"] = self.force_start_frame_idx
-        if self.enable_recording:
-            if self.recordings is not None:
-                self.recordings.setdefault("force_logs", [])
-                self.recordings["force_logs"].extend(force_logs)
-        #tactile_images = self.force_controller.run_model()
-        # hand the result back
-        self._force_queue.put(tactile_images)
+
+        # Write to queue for saving
+        self._force_queue.put({
+            "tactile_images": tactile_images,
+            "force_logs": force_logs,
+        })
+
         self._force_running = False
+
+
+
+    def _save_force_outputs(self, result):
+
+        force_logs = result.get("force_logs", [])
+        tactile_images = result.get("tactile_images", [])
+
+        cfg = self.cfg
+        save_dir = cfg.save_dir
+        object_name = cfg.object_name
+
+        # Find existing experiment folders (e.g. Strawberry_0, Strawberry_1)
+        existing_dirs = [
+            d for d in os.listdir(save_dir)
+            if d.startswith(object_name + "_") and d.split("_")[-1].isdigit()
+        ]
+
+        if not existing_dirs:
+            print("[Force Save] No experiment folders found!")
+            return
+
+        # Pick the LAST experiment directory
+        existing_dirs_sorted = sorted(existing_dirs, key=lambda x: int(x.split("_")[-1]))
+        latest_dir = existing_dirs_sorted[-1]
+        experiment_dir = os.path.join(save_dir, latest_dir)
+
+        print(f"[Force Save] Saving force outputs inside: {experiment_dir}")
+
+        # ---- Filenames (NO TIMESTAMP, OLD STYLE) ----
+        json_path = os.path.join(experiment_dir, "force_output_logs.json")
+        npy_path  = os.path.join(experiment_dir, "force_output_logs.npy")
+        npz_path  = os.path.join(experiment_dir, "force_output_tactile.npz")
+
+        # ---- Save logs ----
+        with open(json_path, "w") as f:
+            json.dump(force_logs, f, indent=4)
+        np.save(npy_path, np.array(force_logs, dtype=object), allow_pickle=True)
+
+        # ---- Save tactile frames ----
+        np.savez_compressed(
+            npz_path,
+            tactile=np.array(tactile_images, dtype=object)
+        )
+
+        print("[Force Save] Saved:")
+        print(f"  {json_path}")
+        print(f"  {npy_path}")
+        print(f"  {npz_path}")
+
+
+
 
     def _handle_keyboard_input(self, key: int) -> bool:
         """Handle keyboard input for robot control. Returns True to continue, False to quit."""
         try:
             # Quit on 'e'
-            if key == ord("0"):
+            if key == ord("e"):
                 return False
 
             # Camera switching
@@ -1369,13 +1519,26 @@ class RobotInteractiveController:
                 #         self._adjust_gripper(self.cfg.GRIPPER_INCREMENT+np.random.uniform(-0.04,0.04))
 
                 # spawn thread, mark as running
-                self.force_start_frame_idx = self.current_frame_idx 
-                self._run_force_model()
+                # self.force_start_frame_idx = self.current_frame_idx 
                 # self._force_thread = threading.Thread(
                 #     target=self._run_force_model, daemon=True
                 # )
                 # self._force_running = True
                 # self._force_thread.start()
+                # print("*** Force model started in background ***")
+                # Start a PROCESS instead of a thread
+
+                
+                self.force_start_frame_idx = self.current_frame_idx
+                self.force_mode = True
+                # start thread
+                self._force_thread = threading.Thread(
+                    target=self._run_force_model, daemon=True
+                )
+                self._force_running = True
+                self._force_thread.start()
+                print("*** Starting force controller (threaded, isolated mode) ***")
+
                 # #TODO:: store index of the current frame
                 # # print("*** Force model started in background ***")
                 # print(f"*** Force controller started at frame index {self.force_start_frame_idx} ***")
@@ -1625,6 +1788,7 @@ class RobotInteractiveController:
             self.save_recordings()
             
         print("Cleanup complete")
+   
 
 
 def main():
