@@ -4,16 +4,11 @@ import os
 from glob import glob
 from pathlib import Path
 from typing import List, Sequence, Tuple, Optional, Literal, Dict
-
-import numpy as np
 import cv2
+cv2.namedWindow("x (input) | y (target)", cv2.WINDOW_NORMAL)
 from PIL import Image
 import imageio.v3 as iio
-
-import cv2
 import numpy as np
-
-cv2.namedWindow("x (input) | y (target)", cv2.WINDOW_NORMAL)
 import torch
 from torch.utils.data import Dataset
 from torchvision import transforms as T
@@ -168,10 +163,11 @@ class DepthToTouchDataset(Dataset):
         self.digit2_paths_all = []  # LEFT
         self.digit1_paths_all = []  # RIGHT
         self.samples: List[Tuple[str, int]] = []
-        self.manifests = []  # Optional: store all manifests for reference
+        self.manifests = []
+        self.manifest_paths = []
         self.iteration_sizes = {}  # number of samples per base per sensor side
         # ---- Iterate over all bases ----
-        for base_path in bases:
+        for j,base_path in enumerate(bases):
             print(f"[dataset] found data folder: {base_path}")
             cam_dir    = cam_folder    or str(Path(base_path) / "cam_renders")
             digit1_dir = digit1_folder or str(Path(base_path) / "digit1_frames")
@@ -180,10 +176,11 @@ class DepthToTouchDataset(Dataset):
             # Load manifest (optional)
             manifest_path = Path(cam_dir) / "manifest.npz"
             if manifest_path.exists():
-                manifest = np.load(manifest_path)
+                self.manifest_paths.append(str(manifest_path))
+                manifest = np.load(manifest_path,allow_pickle=True)
+                manifest = {k: manifest[k][...] for k in manifest}
                 self.manifests.append(manifest)
                 print(f"[dataset] loaded manifest from {manifest_path}")
-                print(f"[dataset] manifest keys: {list(manifest.keys())}")
             else:
                 print(f"[dataset] no manifest found at {manifest_path}")
 
@@ -209,9 +206,13 @@ class DepthToTouchDataset(Dataset):
             else:
                 valid_frame_idxs = sorted(set(L_idx) | set(R_idx))
 
-            # Offset indices for concatenation
-            left_offset  = len(self.left_depth_paths_all)
-            right_offset = len(self.right_depth_paths_all)
+            if j == 0:
+                left_offset  = 0
+                right_offset = 0
+            else:
+                # Offset indices for concatenation
+                left_offset  = len(self.left_depth_paths_all)
+                right_offset = len(self.right_depth_paths_all)
 
             # Append paths
             self.left_depth_paths_all.extend(left_depth_paths)
@@ -224,11 +225,11 @@ class DepthToTouchDataset(Dataset):
                 if self.side in ("left", "both") and i < n_left and (
                     not self.require_both_contact and i in L_idx or self.require_both_contact
                 ):
-                    self.samples.append(("left", left_offset + i,i,base_path))
+                    self.samples.append(("left", left_offset + i,i,base_path,manifest))
                 if self.side in ("right", "both") and i < n_right and (
                     not self.require_both_contact and i in R_idx or self.require_both_contact
                 ):
-                    self.samples.append(("right", right_offset + i,i,base_path))
+                    self.samples.append(("right", right_offset + i,i,base_path,manifest))
             
             self.iteration_sizes[base_path] = {
                 "left": len([s for s in self.samples if s[0] == "left" and s[1] >= left_offset and s[1] < left_offset + n_left]),
@@ -302,7 +303,7 @@ class DepthToTouchDataset(Dataset):
         return len(self.samples)
 
     def __getitem__(self, idx: int):
-        side, i, index_in_set,set_path = self.samples[idx]
+        side, i, index_in_set,set_path,manifest = self.samples[idx]
 
         if side == "left":
             depth_path = self.left_depth_paths_all[i]
@@ -354,15 +355,11 @@ class DepthToTouchDataset(Dataset):
             depth_path=depth_path,
             digit_path=digit_path,
         )
-
-        # --- Add recon_index and fitness from manifest if available ---
-        # get set index based on set_path in self.manifests
-        set_index = None
-        for mi, mpath in enumerate(self.manifests):
-            if set_path in str(mpath):
+        for mi, mpath in enumerate(self.manifest_paths):
+            if set_path in mpath:
                 set_index = mi
                 break
-        manifest= self.manifests[set_index]
+        # get set_index from set_path
         if manifest is not None:
             try:
                 # Assuming manifest has arrays indexed by frame number
