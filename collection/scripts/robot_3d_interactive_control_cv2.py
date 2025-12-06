@@ -28,10 +28,10 @@ from cotracker_session.cotracker_session import CoTrackerSession
 from clients.rpc_client import RPCClient
 from camera.realsense_camera import RealSenseCamera
 from camera.orbbec_camera import OrbbecCamera
-from tracker.OnlineObjectReconstructor import OnlineObjectReconstructor
-from tracker.Onlineo3d_viewer import ContinuousO3DViewer
-from tracker.utils import make_o3d_intrinsics
-from tracker.reference_index_picker import pick_reference_indices_on_geometry
+from threeDPerception.OnlineObjectReconstructor import OnlineObjectReconstructor
+from threeDPerception.Onlineo3d_viewer import ContinuousO3DViewer
+from threeDPerception.utils import make_o3d_intrinsics
+from threeDPerception.reference_index_picker import pick_reference_indices_on_geometry
 from sam.src.sam2_class import SAM2Segmentator
 
 # device libraries

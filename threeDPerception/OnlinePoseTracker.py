@@ -157,8 +157,10 @@ class OnlinePoseTracker:
         self.failed_registrations = 0
 
 
-class StaticTargetPoseTracker(OnlinePoseTracker):
-    """Static target tracker (target geometry known/fixed)."""
+class SingleObjectPoseTracker(OnlinePoseTracker):
+    """SingleObject target tracker (target geometry known/fixed).
+    
+    """
 
     def __init__(
         self,
@@ -187,26 +189,26 @@ class StaticTargetPoseTracker(OnlinePoseTracker):
     ) -> Tuple[np.ndarray, o3d.geometry.PointCloud, o3d.geometry.PointCloud, Dict[str, Any]]:
         """Align source → target and return (pose, source, target, metrics)."""
         # src = self._preprocess(pcd_robot)
-        src = pcd_robot
-        if src is None or len(self.target_pcd.points) < self.min_points:
+        src_pcd = pcd_robot # partially observed point cloud
+        if src_pcd is None or len(self.target_pcd.points) < self.min_points:
             # not enough info; keep previous pose
             metrics = {
                 "success": False,
                 "fitness": 0.0,
                 "rmse": float("inf"),
-                "source_points": 0 if src is None else len(src.points),
+                "source_points": 0 if src_pcd is None else len(src_pcd.points),
                 "target_points": len(self.target_pcd.points),
             }
             return self.current_pose.copy(), pcd_robot, self.target_pcd, metrics
 
         try:
             # logger.debug(raw_corres)
-            reg,transformation = self._register(src, self.target_pcd, raw_corres=raw_corres, init=None)
+            reg,transformation = self._register(src_pcd, self.target_pcd, raw_corres=raw_corres, init=None)
             T_src_to_tgt = transformation
             fitness = getattr(reg, "fitness", 0.0)
             rmse = getattr(reg, "inlier_rmse", float("inf"))
 
-            ok = self._quality_ok(fitness, rmse, len(src.points), len(self.target_pcd.points))
+            ok = self._quality_ok(fitness, rmse, len(src_pcd.points), len(self.target_pcd.points))
             if ok:
                 # Pose of target in robot frame = inverse of source→target
                 self.current_pose = np.linalg.inv(T_src_to_tgt).astype(np.float32)
@@ -221,10 +223,10 @@ class StaticTargetPoseTracker(OnlinePoseTracker):
                 "fitness": float(fitness),
                 "rmse": float(rmse),
                 "failed_registrations": int(self.failed_registrations),
-                "source_points": len(src.points),
+                "source_points": len(src_pcd.points),
                 "target_points": len(self.target_pcd.points),
             }
-            return self.current_pose.copy(), src, self.target_pcd, metrics
+            return self.current_pose.copy(), src_pcd, self.target_pcd, metrics
 
         except Exception as e:
             logger.error(f"registration failed: {e}")
@@ -234,7 +236,7 @@ class StaticTargetPoseTracker(OnlinePoseTracker):
                 "fitness": 0.0,
                 "rmse": float("inf"),
                 "failed_registrations": int(self.failed_registrations),
-                "source_points": len(src.points),
+                "source_points": len(src_pcd.points),
                 "target_points": len(self.target_pcd.points),
             }
-            return self.current_pose.copy(), src, self.target_pcd, metrics
+            return self.current_pose.copy(), src_pcd, self.target_pcd, metrics

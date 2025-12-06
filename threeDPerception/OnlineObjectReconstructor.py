@@ -5,13 +5,13 @@ from typing import Any, Dict, Optional, Tuple
 import numpy as np
 import open3d as o3d
 
-from tracker.OnlinePoseTracker import (
+from threeDPerception.OnlinePoseTracker import (
     OnlinePoseTracker,
-    StaticTargetPoseTracker,
+    SingleObjectPoseTracker,
     STABLE_CONFIG,
 )
-from tracker.Onlineo3d_viewer import ContinuousO3DViewer
-from tracker.utils import depth_color_mask_to_rgbd, twodpixels_to_pcd_indices
+from threeDPerception.Onlineo3d_viewer import ContinuousO3DViewer
+from threeDPerception.utils import depth_color_mask_to_rgbd, twodpixels_to_pcd_indices
 
 logger = logging.getLogger(__name__)
 logger.disabled = False
@@ -63,7 +63,7 @@ class OnlineObjectReconstructor:
             cfg.update(pose_tracker_kwargs)
 
         if gt_geom is not None:
-            self.tracker: OnlinePoseTracker = StaticTargetPoseTracker(gt_geom, **cfg)
+            self.tracker: OnlinePoseTracker = SingleObjectPoseTracker(gt_geom, **cfg)
 
     # ----------------------------- helpers ---------------------------------
 
@@ -78,41 +78,36 @@ class OnlineObjectReconstructor:
         return True
 
     def _rate_limited(self, force_update: bool) -> bool:
-        if force_update:
+        """Check if we should skip update due to rate limiting."""
+        if force_update: #overide rate limiting if forced
             return False
         now = time.time()
         if self._last_update_t == 0.0:
             return False
         return (now - self._last_update_t) < self.min_update_interval
 
-    # ------------------------------ API ------------------------------------
-
-    def set_reference_indices(self, ref_idx: np.ndarray | None) -> None:
-        """Set/clear manually picked target indices (order must match your observation points)."""
-        self.manual_ref_indices = None if ref_idx is None else np.asarray(ref_idx, dtype=np.int32).reshape(-1)
-
-    def validpx_from_corr(self, corr, img_w, img_h):
+    def _valid2dDpts_from_obskeypixels(self, obspixs, img_w, img_h):
         """
-        corr: (N, 2) either dtype=object with None for invisible,
+        obspixs: (N, 2) either dtype=object with None for invisible,
             or float with NaN for invisible.
         Returns: pts2d (M, 2) int32 in-bounds pixels, and a boolean mask (N,) selecting the kept points.
         """
 
-        if corr is None:
+        if obspixs is None:
             return None, None
 
-        if corr.dtype == object:
+        if obspixs.dtype == object:
             # Keep only non-None rows
-            keep = np.array([p is not None and p[0] is not None and p[1] is not None for p in corr], dtype=bool)
+            keep = np.array([p is not None and p[0] is not None and p[1] is not None for p in obspixs], dtype=bool)
             if not np.any(keep):
                 return None, None
-            xy = np.array([corr[i] for i in np.where(keep)[0]], dtype=np.float32)  # (M, 2)
+            xy = np.array([obspixs[i] for i in np.where(keep)[0]], dtype=np.float32)  # (M, 2)
         else:
             # numeric with NaNs
-            keep = ~np.isnan(corr).any(axis=1)
+            keep = ~np.isnan(obspixs).any(axis=1)
             if not np.any(keep):
                 return None, None
-            xy = corr[keep].astype(np.float32)  # (M, 2)
+            xy = obspixs[keep].astype(np.float32)  # (M, 2)
 
         # round to nearest pixel and clip to image bounds
         xy = np.rint(xy).astype(np.int32)
@@ -124,10 +119,32 @@ class OnlineObjectReconstructor:
 
         pts2d = xy[in_bounds]
         # mask over original N, only those kept and in-bounds
-        final_mask = np.zeros((corr.shape[0],), dtype=bool)
+        final_mask = np.zeros((obspixs.shape[0],), dtype=bool)
         final_mask[np.where(keep)[0][in_bounds]] = True
         return pts2d, final_mask
 
+    # -------------------------- getters and setters ----------------------------
+
+    def get_pose(self) -> np.ndarray:
+        """Return current 4x4 pose (copy)."""
+        return self.tracker.current_pose.copy()
+
+    def get_camera_name(self) -> str:
+        """Return the name of the active camera."""
+        return self.tracker.camera_name
+
+    def get_trajectory(self) -> np.ndarray:
+        """Return Nx4x4 trajectory (at least identity)."""
+        traj = self.tracker.trajectory
+        if not traj:
+            return np.expand_dims(np.eye(4, dtype=np.float32), axis=0)
+        return np.stack(traj).astype(np.float32)
+    
+    def set_reference_indices(self, ref_idx: np.ndarray | None) -> None:
+        """Set/clear manually picked target indices (order must match your observation points)."""
+        self.manual_ref_indices = None if ref_idx is None else np.asarray(ref_idx, dtype=np.int32).reshape(-1)
+
+    # ------------------------------ API ------------------------------------
 
     def update(
         self,
@@ -198,7 +215,7 @@ class OnlineObjectReconstructor:
                     # if observation_keypoints is not numpy array, convert
                     if not isinstance(object_observation_keypoints, np.ndarray):
                         object_observation_keypoints = np.array(object_observation_keypoints)
-                    pts2d, valid_mask = self.validpx_from_corr(object_observation_keypoints, img_w=depth.shape[1], img_h=depth.shape[0])
+                    pts2d, valid_mask = self._valid2dDpts_from_obskeypixels(object_observation_keypoints, img_w=depth.shape[1], img_h=depth.shape[0])
                     indices, pts_robot, valid, _ = twodpixels_to_pcd_indices(
                         pts2d,
                         depth=depth, mask=mask, intr=self.intr, cam2robot=self.cam2robot,
@@ -282,23 +299,6 @@ class OnlineObjectReconstructor:
 
         self._last_update_t = t1
         return pose, metrics
-
-    # -------------------------- small utilities ----------------------------
-
-    def get_pose(self) -> np.ndarray:
-        """Return current 4x4 pose (copy)."""
-        return self.tracker.current_pose.copy()
-
-    def get_camera_name(self) -> str:
-        """Return the name of the active camera."""
-        return self.tracker.camera_name
-
-    def get_trajectory(self) -> np.ndarray:
-        """Return Nx4x4 trajectory (at least identity)."""
-        traj = self.tracker.trajectory
-        if not traj:
-            return np.expand_dims(np.eye(4, dtype=np.float32), axis=0)
-        return np.stack(traj).astype(np.float32)
 
     def reset(self) -> None:
         """Reset tracker and timing."""
