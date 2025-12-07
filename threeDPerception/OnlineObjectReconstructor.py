@@ -289,6 +289,7 @@ class OnlineObjectReconstructor:
         except Exception as e:
             logger.error(f"Update failed: {e}")
             pose = self.get_pose()
+            metrics["success"] = False
 
         # Timing
         t1 = time.time()

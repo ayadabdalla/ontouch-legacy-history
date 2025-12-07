@@ -226,7 +226,11 @@ class SingleObjectPoseTracker(OnlinePoseTracker):
                 "source_points": len(src_pcd.points),
                 "target_points": len(self.target_pcd.points),
             }
-            return self.current_pose.copy(), src_pcd, self.target_pcd, metrics
+            if ok:
+                pose = self.current_pose.copy()
+            else:
+                pose = np.eye(4, dtype=np.float32)
+            return pose, src_pcd, self.target_pcd, metrics
 
         except Exception as e:
             logger.error(f"registration failed: {e}")
@@ -239,4 +243,4 @@ class SingleObjectPoseTracker(OnlinePoseTracker):
                 "source_points": len(src_pcd.points),
                 "target_points": len(self.target_pcd.points),
             }
-            return self.current_pose.copy(), src_pcd, self.target_pcd, metrics
+            return np.eye(4, dtype=np.float32), src_pcd, self.target_pcd, metrics
