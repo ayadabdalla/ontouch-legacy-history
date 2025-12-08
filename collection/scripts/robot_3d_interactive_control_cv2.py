@@ -73,6 +73,8 @@ class RobotInteractiveController:
         # Force controller / blocking mode
         self.force_mode = False
         self.force_windows_cleared = False
+        self._force_stop_requested = False
+
 
 
         # Feature toggles
@@ -413,44 +415,58 @@ class RobotInteractiveController:
         try:
             while self.running:
 
-                # ===========================================================
                 #      FORCE MODE: block normal loop while force is running
-                # ===========================================================
                 if self.force_mode:
-                    if not self.force_windows_cleared:
-                        # Close all existing UI windows so force model is isolated
-                        cv2.destroyAllWindows()
-                        self.force_windows_cleared = True
-                        print("[Force Mode] Closed all camera/visualization windows.")
 
-                    # Check if force controller has finished
-                    # if self._force_running and not self._force_queue.empty():
+                    if not self.force_windows_cleared:
+                        cv2.destroyAllWindows()
+                        cv2.namedWindow("Force Controller Camera", cv2.WINDOW_NORMAL)
+                        cv2.resizeWindow("Force Controller Camera", 640, 480)
+                        self.force_windows_cleared = True
+                        print("[Force Mode] Showing only the force controller camera window.")
+
+                    try:
+                        cam = (
+                            "rs_D435" if "rs_D435" in self.camera_images else
+                            "orbbec"  if "orbbec"  in self.camera_images else
+                            None
+                        )
+
+                        if cam is not None and cam in self.camera_images:
+                            img = self.camera_images[cam]
+                            if cam.startswith("rs"):
+                                img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+                            cv2.imshow("Force Controller Camera", img)
+                    except:
+                        pass
+
+                    key = cv2.waitKey(1) & 0xFF
+                    if key == ord('s'):     # <-- Stop force controller hotkey
+                        print("Stopping force controller and returning to main UI...")
+                        self.force_mode = False
+                        self.force_windows_cleared = False
+
+                        # Clear any pending messages from force thread
+                        self._force_queue = queue.Queue()
+
+                        # Re-open the main UI windows
+                        self._initialize_opencv_windows()
+                        continue
+
                     if not self._force_queue.empty():
-                        result = self._force_queue.get()
+                        _ = self._force_queue.get()
                         print("*** Force controller finished ***")
 
-                        # self._force_running = False
-                        self.force_mode = False      # exit force mode
+                        self.force_mode = False
                         self.force_windows_cleared = False
-                        self.active_camera = "orbbec"
 
-                        print("[Force Mode] Reinitializing display windows...")
+                        print("[Force Mode] Restoring UI windows...")
                         self._initialize_opencv_windows()
-                        continue  # go back to normal loop
+                        continue
 
-                    # Still allow key handling (e.g., exit)
-                    key = cv2.waitKey(1) & 0xFF
-                    if key != 255:
-                        if not self._handle_keyboard_input(key):
-                            break
-
-                    # Small sleep so we don't burn 100% CPU
-                    time.sleep(0.005)
-                    continue  # IMPORTANT: skip camera processing & recording
-
-                # ===========================================================
-                #                  NORMAL MODE (full UI)
-                # ===========================================================
+                    # IMPORTANT: Save CPU
+                    time.sleep(0.01)
+                    continue
                 try:
                     self._process_all_frames()
                 except Exception as e:
