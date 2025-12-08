@@ -101,6 +101,7 @@ class RobotInteractiveController:
 
         self.gt_mesh_path = self.cfg.gt_mesh_path
         self.pose_reconstructors: Dict[str, OnlineObjectReconstructor] = {}
+        # TODO: add variable for sam3 on 3 cameras
         self.threed_object_poses: List[Dict[str, np.ndarray]] = []
         self.target_ref_indices: Optional[np.ndarray] = None
 
@@ -511,35 +512,21 @@ class RobotInteractiveController:
                     # Copy the mask from active camera for now
                     # This is a simple approach - could be improved with proper 3D projection
                     if color is not None:
-                        # Initialize streaming for other cameras if not already done
-                        if not self.sam2_streaming_started.get(cam, False):
-                            seg = self.sam2_segmentators.get(cam)
-                            if seg:
-                                # Start streaming with the full image (no specific point)
-                                # SAM2 will use the tracked object from previous frame
-                                try:
-                                    seg.start_streaming_prompt(
-                                        frame=color,
-                                        points=[(color.shape[1]//2, color.shape[0]//2)],  # Center point as fallback
-                                        labels=[1],
-                                        obj_id=1,
-                                    )
-                                    self.sam2_streaming_started[cam] = True
-                                except:
-                                    pass
+                        # # Initialize streaming for other cameras if not already done
+                        if self.sam2_streaming_started.get(cam, False):
                         
-                        # Update streaming for this camera
-                        seg = self.sam2_segmentators.get(cam)
-                        if seg and self.sam2_streaming_started.get(cam, False):
-                            try:
-                                _, _ = seg.update_stream_frame(color, obj_id=1)
-                                self.masks[cam] = seg.get_best_mask()
-                            except:
-                                # Fallback: use active camera's mask
+                            # Update streaming for this camera
+                            seg = self.sam2_segmentators.get(cam)
+                            if seg and self.sam2_streaming_started.get(cam, False):
+                                try:
+                                    _, _ = seg.update_stream_frame(color, obj_id=1)
+                                    self.masks[cam] = seg.get_best_mask()
+                                except:
+                                    # Fallback: use active camera's mask
+                                    self.masks[cam] = active_mask.copy()
+                            else:
+                                # No streaming, use active camera's mask as fallback
                                 self.masks[cam] = active_mask.copy()
-                        else:
-                            # No streaming, use active camera's mask as fallback
-                            self.masks[cam] = active_mask.copy()
             
             # For cameras without masks yet, get their best mask
             for cam, color in self.camera_images.items():
@@ -573,16 +560,13 @@ class RobotInteractiveController:
                 pose_reconstructor = self.pose_reconstructors[cam]
                 
                 # Determine correct depth_scale (units per meter)
-                # Orbbec: depth is in mm, so depth_scale = 1000.0
-                # RealSense: depth_scale = 1 / depth_frame.get_units()
-                #   - D435: get_units() = 0.001 (1mm), so depth_scale = 1000.0
-                #   - D405: get_units() = 0.0001 (0.1mm), so depth_scale = 10000.0
+                # TODO::get from self.camera_depth_data_scale
                 if cam == "orbbec":
                     depth_scale_param = 1000.0  # Orbbec depth is in mm
-                else:
-                    # RealSense: use the inverse of the stored scale (which is meters per unit)
-                    stored_scale = self.camera_depth_data_scale.get(cam, 0.001)
-                    depth_scale_param = 1.0 / stored_scale if stored_scale > 0 else 1000.0
+                elif  cam == "rs_D435":
+                    depth_scale_param = 1000.0  # D435 depth is in mm 
+                elif cam == "rs_D405":
+                    depth_scale_param = 10000.0  # D405 depth is in 0.1mm
                 
                 reconstructor_dict[cam] = pose_reconstructor.update(
                     color,
@@ -747,11 +731,6 @@ class RobotInteractiveController:
             pose_matrix = pose_data[0]
             if np.allclose(pose_matrix, np.eye(4), atol=1e-6):
                 return overlay  # Skip overlay for identity pose
-            
-            # Check if detection was successful from metrics
-            if len(pose_data) > 1 and isinstance(pose_data[1], dict):
-                if not pose_data[1].get('success', False):
-                    return overlay  # Skip overlay if tracking failed
             
             axis_length = 0.1
             # Apply inverse of cam2robot on the pose

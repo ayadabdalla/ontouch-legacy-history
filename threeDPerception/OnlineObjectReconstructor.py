@@ -177,7 +177,7 @@ class OnlineObjectReconstructor:
 
         # Throttle if needed
         if self._rate_limited(force_update):
-            pose = self.get_pose()
+            pose = np.eye(4, dtype=np.float32)
             dt = max(t0 - self._last_update_t, 1e-6)
             metrics["frame_rate"] = 1.0 / dt
             return pose, metrics
@@ -185,12 +185,12 @@ class OnlineObjectReconstructor:
         # Validate input
         if not self._valid_rgbd_shapes(color, depth, mask):
             logger.warning("Invalid input shapes.")
-            return self.get_pose(), metrics
+            return np.eye(4, dtype=np.float32), metrics
 
         # Require some valid depth
         if (depth > 0).sum() < 0.1 * depth.size:
             logger.warning("Too little valid depth.")
-            return self.get_pose(), metrics
+            return np.eye(4, dtype=np.float32), metrics
 
         try:
             # Build RGBD and point cloud in camera frame
@@ -199,13 +199,11 @@ class OnlineObjectReconstructor:
             )
             if rgbd is None:
                 logger.warning("Failed to create RGBD image.")
-                return self.get_pose(), metrics
-
+                return np.eye(4, dtype=np.float32), metrics
             pcd_cam = o3d.geometry.PointCloud.create_from_rgbd_image(rgbd, self.intr)
             if len(pcd_cam.points) == 0:
                 logger.warning("Empty point cloud.")
-                return self.get_pose(), metrics
-
+                return np.eye(4, dtype=np.float32), metrics
             # Transform to robot/world frame
             pcd_robot = pcd_cam.transform(self.cam2robot)
             metrics["point_count"] = len(pcd_robot.points)
@@ -243,7 +241,7 @@ class OnlineObjectReconstructor:
                 raw_corres = None
 
             # Track
-            pose, source, target, tracker_metrics = self.tracker.update(pcd_robot, raw_corres)
+            pose, source, target, tracker_metrics = self.tracker.update(pcd_robot, raw_corres,camera_name=camera_name)  
 
             # Merge tracker-provided metrics if present
             if isinstance(tracker_metrics, dict):
