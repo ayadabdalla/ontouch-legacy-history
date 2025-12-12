@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Train a Depth→Touch image model
 
@@ -15,34 +14,34 @@ Usage (example):
     --batch-size 16 --epochs 50 --use-colormap --require-both-contact>
 
 Notes:
-- Ensure `depth_to_touch_dataset.py` (from the previous step) is importable.
-- Set `--use-colormap` if your dataset returns Turbo 3ch inputs. Otherwise it uses 1ch depth.
-- For stability, prefer image sizes divisible by 32 (e.g., 256, 288, 320).
+- Set `--use-colormap` in config if your dataset returns Turbo 3ch inputs. Otherwise it uses 1ch depth.
+- image size 256 tested
 """
-from __future__ import annotations
+# from __future__ import annotations
 from omegaconf import OmegaConf
 import json
 import random
 from pathlib import Path
 from typing import Tuple
-
-import cv2
 import numpy as np
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
-from torch.utils.data import DataLoader, Subset
-from torchvision import utils as vutils
+
 import wandb
 from tqdm import tqdm  # Add tqdm for progress bars
 
 # ---------- import your dataset (make sure the file is in PYTHONPATH) ----------
 from datasets.ontouch_dataset import DepthToTouchDataset
-from imagine2touch_session.i2t_utils.unet_utils import ensure_dir, psnr, set_seed
+from imagine2touch_session.D2t_utils.unet_utils import ensure_dir, psnr, set_seed
 from imagine2touch_session.models.unet import UNetSmall
 
+import cv2
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch.utils.data import DataLoader, Subset
+from torchvision import utils as vutils
 
-# ---------- Paired augments (optional & simple) ----------
+
+# ---------- Paired augments (Mirroring two given tensors across the vertical axis) ----------
 class PairedHFlip:
     def __init__(self, p: float = 0.5):
         self.p = p
@@ -59,6 +58,7 @@ class PairedHFlip:
 # ---------- Training / Eval ----------
 
 
+#recording utils
 def save_sample_grid(
     epoch: int,
     x: torch.Tensor,
@@ -67,6 +67,10 @@ def save_sample_grid(
     outdir: Path,
     limit: int = 8,
 ):
+    """
+    Save a grid of sample predictions: vertical triplets of (input | GT | Pred).
+    Always moves tensors to CPU for saving."""
+
     outdir = outdir / "samples"
     ensure_dir(outdir)
     # Ensure everything is on CPU for grid ops
@@ -84,26 +88,10 @@ def save_sample_grid(
             xi = xi.repeat(3, 1, 1)
         row = torch.cat(
             [xi, yi, pi], dim=-2
-        )  # vertical concat (H stacked): (C, 3*H, W)
+        )  # vertical concat (H stacked i.e.(row output)): (C, 3*H, W)
         rows.append(row)
-    grid = vutils.make_grid(torch.stack(rows, dim=0), nrow=4, padding=2)
+    grid = vutils.make_grid(torch.stack(rows, dim=0), nrow=4, padding=2) # 4 samples of vertically stacked [input | GT | Pred]
     vutils.save_image(grid, outdir / f"epoch_{epoch:03d}.png")
-
-
-def depth_to_turbo_tensor(x: torch.Tensor) -> torch.Tensor:
-    """Convert depth batch [B,1,H,W]∈[0,1] to RGB [B,3,H,W] with Turbo colormap for visualization."""
-    x = x.detach().cpu().clamp(0, 1)
-    B, C, H, W = x.shape
-    if C == 3:
-        return x  # already RGB
-    rgb_list = []
-    for i in range(B):
-        g = (x[i, 0].numpy() * 255.0).round().astype(np.uint8)
-        bgr = cv2.applyColorMap(g, cv2.COLORMAP_TURBO)
-        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-        rgb_list.append(torch.from_numpy(rgb).permute(2, 0, 1).float() / 255.0)
-    return torch.stack(rgb_list, dim=0)
-
 
 def save_batch_panels(
     epoch: int,
@@ -131,8 +119,8 @@ def save_batch_panels(
     grid = vutils.make_grid(panels, nrow=4, padding=2)
     vutils.save_image(grid, vis_dir / f"batch_{batch_idx:05d}.png")
 
+def dump_predictions(# Modify the run_epoch function to include tqdm
 
-def dump_predictions(
     model: nn.Module,
     loader: DataLoader,
     device: torch.device,
@@ -142,8 +130,8 @@ def dump_predictions(
     limit: int = -1,
 ):
     """Run inference on a loader and save predictions and side-by-side panels.
-    - Predictions saved under: outdir/preds/{split}/epoch_xxx/
-    - Panels saved under:      outdir/panels/{split}/epoch_xxx/
+    - Predictions saved under: outdir/preds/{split}/epoch_xxx/ These are individual predictions with  indexes in the original dataset.
+    - Panels saved under:      outdir/panels/{split}/epoch_xxx/ These are grids of select side-by-side (input | GT | Pred) for each batch.
     """
     model.eval()
     pred_dir = (
@@ -194,8 +182,22 @@ def dump_predictions(
                 if 0 < limit <= saved:
                     return
 
+# visualization utils
+def depth_to_turbo_tensor(x: torch.Tensor) -> torch.Tensor:
+    """Convert depth batch [B,1,H,W]∈[0,1] to RGB [B,3,H,W] with Turbo colormap for visualization."""
+    x = x.detach().cpu().clamp(0, 1)
+    B, C, H, W = x.shape
+    if C == 3:
+        return x  # already RGB
+    rgb_list = []
+    for i in range(B):
+        g = (x[i, 0].numpy() * 255.0).round().astype(np.uint8)
+        bgr = cv2.applyColorMap(g, cv2.COLORMAP_TURBO)
+        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        rgb_list.append(torch.from_numpy(rgb).permute(2, 0, 1).float() / 255.0)
+    return torch.stack(rgb_list, dim=0)
 
-# Modify the run_epoch function to include tqdm
+#training utils
 def run_epoch(
     model,
     loader,
