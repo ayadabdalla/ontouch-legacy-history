@@ -35,6 +35,7 @@ from threeDPerception.Onlineo3d_viewer import ContinuousO3DViewer
 from threeDPerception.utils import make_o3d_intrinsics
 from threeDPerception.reference_index_picker import pick_reference_indices_on_geometry
 from sam.src.sam2_class import SAM2Segmentator
+from sam.src.sam3_class import SAM3DReconstructor
 
 # device libraries
 from digit_interface import Digit
@@ -85,6 +86,7 @@ class RobotInteractiveController:
         self.enable_sam2 = self.cfg.enable_sam2
         self.enable_force_controller = self.cfg.enable_force_controller
         self.enable_reconstruction_viewer = self.cfg.enable_reconstruction_viewer
+        self.sam3d_reconstructors: Dict[str, SAM3DReconstructor] = {}
 
         # Devices configurations
         self.robot_url = self.cfg.robot_url
@@ -188,6 +190,7 @@ class RobotInteractiveController:
                 "active_camera": [],
                 "segmentation_masks": [],
                 "segmentation_points": [],
+                "sam3d_outputs": [],
                 "metadata": {},
             }
             if self.enable_recording
@@ -392,6 +395,14 @@ class RobotInteractiveController:
                 upsample_H=864,
                 certainty_threshold=self.roma_certainty_thresh,
                 click_window_title_A="RoMa: Click points in A (Enter=done, q/Esc=cancel)",
+            )
+            for cam in cam_list:
+                self.sam3d_reconstructors[cam] = SAM3DReconstructor(
+                    pipeline_cfg_path=self.cfg.sam3d_pipeline_cfg,
+                    camera_name=cam,
+                    T_robot_camera=self.camera_extrinsics[cam], # Pass extrinsics for each camera
+                    compile=False, 
+                    device="cuda" if torch.cuda.is_available() else "cpu", 
             )
 
             print("Initialization complete!")
@@ -644,6 +655,32 @@ class RobotInteractiveController:
 
         # Store current frame pose data for easy access across all views
         self.current_frame_poses = reconstructor_dict
+#------------- check with ABdullah----------
+        # Stores SAM3D outputs for each camera
+        if self.enable_sam2 and hasattr(self, "sam3d_reconstructors"):
+            for cam, sam3d in self.sam3d_reconstructors.items():
+
+        # Required inputs for inference
+                rgb = self.camera_images.get(cam)
+                mask = self.masks.get(cam)
+
+                if rgb is None or mask is None:
+                    continue
+
+                try:
+                    sam3d_out = sam3d.update(
+                        rgb=rgb,
+                        mask=mask,
+                    )
+
+                    # Optional: store per-frame outputs
+                    if self.enable_recording:
+                        self.recordings["sam3d_outputs"].append({
+                            cam: sam3d_out
+                        })
+
+                except Exception as e:
+                    print(f"[SAM3D] Failed on camera {cam}: {e}")
 
         # Create and display main view
         if self.current_color_image is not None:
