@@ -5,6 +5,7 @@ import signal
 import sys
 import threading
 from unittest import result
+# os.environ["OMP_NUM_THREADS"] = "1"
 import cv2
 import numpy as np
 from omegaconf import OmegaConf
@@ -12,8 +13,8 @@ from scipy.spatial.transform import Rotation as R
 import time
 from typing import List, Optional, Dict, Tuple
 import open3d as o3d
-import torch
 import json
+import torch
 
 # repository dependencies
 from RoMa_session.RoMa_session import RoMaSession
@@ -35,7 +36,7 @@ from threeDPerception.Onlineo3d_viewer import ContinuousO3DViewer
 from threeDPerception.utils import make_o3d_intrinsics
 from threeDPerception.reference_index_picker import pick_reference_indices_on_geometry
 from sam.src.sam2_class import SAM2Segmentator
-from sam.src.sam3_class import SAM3DReconstructor
+from sam.src.sam3_class import SAM3DReconstructor # check with Abdullah about sam3 on 3 cameras
 
 # device libraries
 from digit_interface import Digit
@@ -86,7 +87,10 @@ class RobotInteractiveController:
         self.enable_sam2 = self.cfg.enable_sam2
         self.enable_force_controller = self.cfg.enable_force_controller
         self.enable_reconstruction_viewer = self.cfg.enable_reconstruction_viewer
-        self.sam3d_reconstructors: Dict[str, SAM3DReconstructor] = {}
+        self.sam3d_reconstructors: Dict[str, SAM3DReconstructor] = {} 
+        # SAM3D per-frame state(for all cameras)
+        self.current_sam3d_outputs = {}
+        self.current_sam3d_valid = False  #check with Abdullah about sam3 on 3 cameras
 
         # Devices configurations
         self.robot_url = self.cfg.robot_url
@@ -122,6 +126,7 @@ class RobotInteractiveController:
             if torch.cuda.is_available()
             else "mps" if torch.backends.mps.is_available() else "cpu"
         )
+        # self.cotracker_device = "cpu"
         self.cotracker_key_window = "Click points (ENTER=start, BACKSPACE=undo)"
         self.cotracker_checkpoint: str | None = None
         self.cotracker: CoTrackerSession | None = None
@@ -384,8 +389,14 @@ class RobotInteractiveController:
             )
 
             # Pairwise RoMa matcher (for static A/B matching)
+            # self.roma = RoMaSession(
+            #     device=(
+            #         "cuda"
+            #         if torch.cuda.is_available()
+            #         else "mps" if torch.backends.mps.is_available() else "cpu"
+            #     ),
             self.roma = RoMaSession(
-                device=(
+            device=(
                     "cuda"
                     if torch.cuda.is_available()
                     else "mps" if torch.backends.mps.is_available() else "cpu"
@@ -396,14 +407,27 @@ class RobotInteractiveController:
                 certainty_threshold=self.roma_certainty_thresh,
                 click_window_title_A="RoMa: Click points in A (Enter=done, q/Esc=cancel)",
             )
+        # check with Abdullah about sam3 on 3 cameras
             for cam in cam_list:
-                self.sam3d_reconstructors[cam] = SAM3DReconstructor(
-                    pipeline_cfg_path=self.cfg.sam3d_pipeline_cfg,
-                    camera_name=cam,
-                    T_robot_camera=self.camera_extrinsics[cam], # Pass extrinsics for each camera
-                    compile=False, 
-                    device="cuda" if torch.cuda.is_available() else "cpu", 
-            )
+                cam_int = self.cfg.CAMERA_INTRINSICS[cam]
+                width, height = self.cfg.CAMERA_RESOLUTIONS[cam]
+                intrinsics = make_o3d_intrinsics(
+                    cam_int["fx"],
+                    cam_int["fy"],
+                    cam_int["cx"],
+                    cam_int["cy"],
+                    width,
+                    height,
+                )
+                if cam == "orbbec":
+                    self.sam3d_reconstructors[cam] = SAM3DReconstructor(
+                        pipeline_cfg_path=self.cfg.sam3_cfg.sam3d_pipeline_cfg,
+                        camera_name=cam,
+                        T_robot_camera=self.camera_extrinsics[cam], # Pass extrinsics for each camera
+                        compile=False, 
+                        intrinsics=intrinsics,
+                    )
+                break
 
             print("Initialization complete!")
             return True
@@ -527,6 +551,7 @@ class RobotInteractiveController:
                 self.camera_images["orbbec"] = color_image
                 self.camera_depth_data["orbbec"] = depth_data
                 self.camera_depth_data_scale["orbbec"] = orbbec_scale if orbbec_scale is not None else 1000.0
+                # self.camera_depth_data_scale["orbbec"] = 1000.0
                 self.camera_frame_timestamps["orbbec"] = time.time()
 
                 # Update main display if Orbbec is active camera
@@ -655,29 +680,35 @@ class RobotInteractiveController:
 
         # Store current frame pose data for easy access across all views
         self.current_frame_poses = reconstructor_dict
-#------------- check with ABdullah----------
+#------------- check with Abdullah----------
         # Stores SAM3D outputs for each camera
         if self.enable_sam2 and hasattr(self, "sam3d_reconstructors"):
             for cam, sam3d in self.sam3d_reconstructors.items():
-
-        # Required inputs for inference
+                # Required inputs for inference
                 rgb = self.camera_images.get(cam)
                 mask = self.masks.get(cam)
+                depth = self.camera_depth_data.get(cam)
+                depth_scale = self.camera_depth_data_scale.get(cam, 1000.0)
 
                 if rgb is None or mask is None:
                     continue
 
                 try:
                     sam3d_out = sam3d.update(
-                        rgb=rgb,
+                        color=rgb,
                         mask=mask,
+                        depth=depth,
+                        depth_scale= depth_scale,
+            
                     )
 
                     # Optional: store per-frame outputs
-                    if self.enable_recording:
-                        self.recordings["sam3d_outputs"].append({
-                            cam: sam3d_out
-                        })
+                    # if self.enable_recording:
+                    #     self.recordings["sam3d_outputs"].append({
+                    #         cam: sam3d_out
+                    #     })
+                    self.current_sam3d_outputs[cam] = sam3d_out
+                    self.current_sam3d_valid = True
 
                 except Exception as e:
                     print(f"[SAM3D] Failed on camera {cam}: {e}")
@@ -1067,8 +1098,8 @@ class RobotInteractiveController:
             pass
         
         try:
-            #TODO:: record the stored index of starting the force controller, if it is enabled
-            if self.enable_3D_pose_tracker and self.pose_reconstructor:
+          
+            if self.enable_3D_pose_tracker and self.pose_reconstructors is not None:
                 self.recordings["reconstructor_output"] = self.threed_object_poses
             self.recordings["timestamps"].append(time.time())
             self.recordings["robot_poses"].append(
@@ -1096,6 +1127,18 @@ class RobotInteractiveController:
             else:
                 self.recordings["segmentation_masks"].append(None)
                 self.recordings["segmentation_points"].append(None)
+#------------ check with Abdullah----------            # Record SAM3D outputs
+            if self.current_sam3d_valid:
+                self.recordings["sam3d_outputs"].append(
+                    dict(self.current_sam3d_outputs)
+                )
+            else:
+                # As SAM3D too slow → append NaNs
+                nan_entry = {
+                    cam: np.nan
+                    for cam in self.sam3d_reconstructors.keys()
+                }
+                self.recordings["sam3d_outputs"].append(nan_entry)
 
             # Record Orbbec data
             if "orbbec" in self.camera_images:
@@ -1282,7 +1325,7 @@ class RobotInteractiveController:
             ):
                 print("Invalid depth value")
                 print(
-                    f"Depth at ({pixel_x}, {pixel_y}): {pixel_z} mm or 0.1mm for D405"
+                    f"Depth at ({pixel_x}, {pixel_y}): {pixel_z} mm or 0.1mm for {self.active_camera}"
                 )
                 return
 
@@ -1291,7 +1334,11 @@ class RobotInteractiveController:
                 self.active_camera, np.eye(4)
             )
 
-            scale = 1 / self.camera_depth_data_scale.get(self.active_camera, 1 / 1000.0)
+            if self.active_camera == "orbbec":
+                scale = 1000.0  # Orbbec depth is in mm
+            elif self.active_camera == "rs_D435" or self.active_camera == "rs_D405":
+                scale = 1 / self.camera_depth_data_scale.get(self.active_camera, 1 / 1000.0)
+            print(f"Using scale: {scale} for camera: {self.active_camera}")
 
             translation = [
                 (pixel_x - self.cfg.CAMERA_INTRINSICS[self.active_camera]["cx"])
@@ -1743,17 +1790,22 @@ class RobotInteractiveController:
                     self.active_camera, np.eye(4)
                 )
 
+                if self.active_camera == "orbbec":
+                    scale = 1000.0  # Orbbec depth is in mm
+                elif self.active_camera == "rs_D435" or self.active_camera == "rs_D405":
+                    scale = 1 / self.camera_depth_data_scale.get(self.active_camera, 1 / 1000.0)
+
                 # Calculate 3D position
                 translation = [
                     (pixel_x - self.cfg.CAMERA_INTRINSICS[self.active_camera]["cx"])
                     * pixel_z
                     / self.cfg.CAMERA_INTRINSICS[self.active_camera]["fx"]
-                    / 1000.0,
+                    / scale,
                     (pixel_y - self.cfg.CAMERA_INTRINSICS[self.active_camera]["cy"])
                     * pixel_z
                     / self.cfg.CAMERA_INTRINSICS[self.active_camera]["fy"]
-                    / 1000.0,
-                    pixel_z / 1000.0,
+                    / scale,
+                    pixel_z / scale,
                 ]  # TODO: remove scale hardcode
 
                 # Apply camera extrinsics
