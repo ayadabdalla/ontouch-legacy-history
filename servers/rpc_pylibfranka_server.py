@@ -140,8 +140,7 @@ class RPCServer:
                     self.register_function(self.get_pose_matrix)
                     self.register_function(self.automatic_error_recovery)
                     self.register_function(self.stop_robot)
-                    self.register_function(self.move_home)
-                    self.register_function(self.home_robot)  # alias
+                    self.register_function(self.home_robot)
                     self.register_function(self.move_to_joint_position)
                     self.register_function(self.set_parameters)
                     self.register_function(self.set_cartesian_position)
@@ -314,20 +313,16 @@ class RPCServer:
         except Exception as e:
             return {"error": f"Failed to stop robot: {str(e)}"}
     
-    def move_home(self):
+    def home_robot(self):
         """Move robot to home position"""
         if self.robot is None:
             return {"error": "Robot not initialized"}
         
         try:
             print("Moving robot to home position...")
-            return self._move_to_joint_position_internal(HOME_POSITION, duration=2.0)
+            return self._move_to_joint_position_internal(HOME_POSITION, duration=5.0)
         except Exception as e:
             return {"error": f"Failed to home robot: {str(e)}"}
-    
-    def home_robot(self):
-        """Move robot to home position (alias for move_home)"""
-        return self.move_home()
     
     def move_to_joint_position(self, target_positions, duration=None):
         """Move robot to target joint positions
@@ -460,8 +455,8 @@ class RPCServer:
             if duration is None:
                 current_pos = current_pose_matrix[:3, 3]
                 distance = np.linalg.norm(target_pose_matrix[:3, 3] - current_pos)
-                # Use 0.1 m/s as safe Cartesian speed, minimum 2 seconds
-                duration = max(2, distance / 0.1)
+                # Use 0.1 m/s as safe Cartesian speed, min 0.5 seconds
+                duration = max(0.5, distance / 0.1)
                 print(f"Auto-calculated duration: {duration:.2f}s (distance: {distance:.3f} m)")
             
             return self._move_to_cartesian_pose_internal(target_pose_matrix, duration)
