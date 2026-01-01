@@ -1,15 +1,13 @@
 import logging
 import sys
 import numpy as np
-import rcsss
-from rcsss._core.hw import FR3Config, IKController
-from rcsss.control.fr3_desk import FCI, Desk
-from rcsss.control.utils import load_creds_fr3_desk
-from rcsss.envs.base import RobotInstance
-from rcsss.envs.factories import get_urdf_path
 from scipy.spatial.transform import Rotation as R
+import time
 
-# from phantomtouch.overlay_robot import filter_trajectories, normal_up_to_quaternion
+# Add parent directory to path to import clients
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../../'))
+from clients.rpc_client import RPCClient
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -22,8 +20,7 @@ console_handler.setFormatter(formatter)
 logger.addHandler(console_handler)
 
 
-ROBOT_IP = "192.168.104.1"
-ROBOT_INSTANCE = RobotInstance.HARDWARE
+ROBOT_URL = "http://10.42.0.175:9000/RPC2"
 
 def smooth_quaternions(quaternions, window_size=5):
     pad = window_size // 2
@@ -63,70 +60,73 @@ def moving_average(data, window_size=5):
 
 
 def main():
-    user, pw = load_creds_fr3_desk()
-    logger.info("Initializing FCI...")
-    resource_manger = FCI(
-        Desk(ROBOT_IP, user, pw),
-        unlock=False,
-        lock_when_done=False,
-        guiding_mode_when_done=False,
-    )
-    logger.info("Initialized FCI, Connecting to robot...")
-    with resource_manger:
-        logger.info("Connected to robot.")
-        urdf_path = get_urdf_path(
-            urdf_path=None, allow_none_if_not_found=False
-        )  # get urdf from site packages if not provided
-        ik = rcsss.common.IK(urdf_path)
-        robot = rcsss.hw.FR3(ROBOT_IP, ik)
-        robot_cfg = FR3Config()
-        robot_cfg.controller = IKController.robotics_library
-        robotics_library_tcp_offset = 0.185  # measured from flange to finger tip, automatically applied by the internal controller.
-        robot_cfg.tcp_offset = rcsss.common.Pose(
-            rcsss.common.FrankaHandTCPOffset()
-        ) * rcsss.common.Pose(translation=[0, 0, robotics_library_tcp_offset])
-        gripper_cfg = rcsss.hw.FHConfig()
-        gripper = rcsss.hw.FrankaHand(ROBOT_IP, gripper_cfg)
-        robot.set_parameters(robot_cfg)
-        logger.info("Robot parameters set.")
-
+    logger.info("Connecting to robot via RPC...")
+    robot = RPCClient(ROBOT_URL)
+    
+    try:
+        # Test connection
+        current_pose = robot.call("get_pose_matrix")
+        logger.info(f"Connected to robot. Current pose: {current_pose}")
+        
         episodes = [
-            "/home/ayad/ontouch/phantomtouch/phantomdata/handover_temp/dataset/e0/handover_collection_temp_e0.npz"
+            "/home/epon04yc/example_5/dataset/e0/example_5_e0.npz"
         ]
-        # trajectories = np.load(trajectory_path)
-        extrinsics = np.load(
-            "/home/ayad/ontouch/calibration/data/orbbec/robotbase_camera_transform_orbbec_fr4.npy"
-        )
-
+        
         data = np.load(episodes[0])
-        positions = moving_average(data["action"][:, :3], window_size=5)
-        positions = data["action"][:, :3]
-        rotations = data["action"][:, 3:6]
-            # rotations = smooth_euler_rotations(data["action"][:, 3:6], window_size=5)
-    #     rotations = R.from_quat(smooth_quaternions(
-    #     R.from_euler('xyz', data["action"][:, 3:6]).as_quat(), window_size=5)
-    # ).as_euler('xyz')
-
-        # grips = moving_average(data["action"][:, 6], window_size=5)
-        grips = data["action"][:, 6]
-        # normalize grips to be between 0 and 1
+        logger.info(f"Loaded episode with {len(data['action'])} frames")
+        
+        # Extract trajectory data
+        positions = data["action"][:, :3]  # x, y, z
+        # positions[:, 2] += 0.02  # Add offset to z for clearance
+        positions[:,1] -=0.06
+        rotations = data["action"][:, 3:6]  # roll, pitch, yaw
+        grips = data["action"][:, 6]  # gripper width
+        
+        # Normalize grips to be between 0 and 1
         grips = (grips - np.min(grips)) / (np.max(grips) - np.min(grips))
+        
+        logger.info(f"Executing trajectory with {len(positions)} waypoints...")
+        
+        # Execute trajectory
+        for i, (position, rotation, grip) in enumerate(zip(positions, rotations, grips)):
+            logger.info(f"Waypoint {i+1}/{len(positions)}: pos={position}, rot={rotation}, grip={grip:.3f}")
 
+            rotation = R.from_euler('xyz', rotation, degrees=False).as_matrix()
 
-        poses = []
-        gripps = []
-        for position, rotation, grip in zip(positions, rotations, grips):
-            # add 10 cm to the z axis
-            # position[2] += 0.02
-            pose = rcsss.common.Pose(
-                translation=np.reshape(position[:3], (3, 1)),
-                rpy_vector=np.reshape(rotation[:3], (3, 1)),
+            # Set cartesian position (position + orientation as RPY)
+            result = robot.call(
+                "set_cartesian_position",
+                {
+                    "position": position.tolist(),
+                    "orientation": rotation.tolist(),
+                },
             )
-            poses.append(pose)
-            gripps.append(grip)
-        for pose,grip in zip(poses,grips):
-            # robot.set_cartesian_position(pose)
-            gripper.set_normalized_width(grip)
+            logger.info(f"set_cartesian_position result: {result}")
+            if "error" in result.keys():
+                result = robot.call("automatic_error_recovery")
+                logger.info(f"automatic_error_recovery result: {result}")
+                continue  # Skip to next waypoint
+            # Set gripper width
+            # if grip < 0.2:
+            #     gripper_result = robot.call("set_gripper_width", 0)
+            # elif grip > 0.8:
+            #     gripper_result = robot.call("set_gripper_width", 1)
+            # gripper_result = robot.call("set_gripper_width", 0)
+            
+            # Small delay between waypoints
+            time.sleep(0.1)
+            
+            if i % 10 == 0:  # Log every 10 waypoints
+                logger.info(f"Progress: {i}/{len(positions)} waypoints executed")
+        
+        logger.info("Trajectory execution complete!")
+        
+    except Exception as e:
+        logger.error(f"Error during trajectory execution: {e}")
+        raise
+    finally:
+        robot.close()
+        logger.info("Connection closed.")
 
 if __name__ == "__main__":
     main()

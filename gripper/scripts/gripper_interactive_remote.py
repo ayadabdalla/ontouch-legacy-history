@@ -3,7 +3,7 @@ import sys
 import termios
 import tty
 
-robot = RPCClient("http://10.42.0.175:8079/RPC2")
+robot = RPCClient("http://10.42.0.175:9000/RPC2")
 
 def getch():
     """Get a single character from stdin without pressing Enter."""
