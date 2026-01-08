@@ -121,15 +121,21 @@ class OrbbecCamera(CameraInterface):
         d = aligned.get_depth_frame()
         if c is None or d is None:
             return None, None, None
-        depth_scale = d.get_depth_scale() # in mm/step
+        # depth_scale = 1000 # TODO::get from device if possible, currently api returns the value 1
+        depth_scale = d.get_depth_scale()
+        # print(f"Orbbec depth scale: {depth_scale}")
 
         # color conversion
         color = frame_to_bgr_image(c)
 
         # raw depth buffer to float32 and scale
         h, w = d.get_height(), d.get_width()
+        # print(f"Depth frame size: ({w}x{h})")
         depth_raw = np.frombuffer(d.get_data(), dtype=np.uint16).reshape((h, w))
         depth = depth_raw.astype(np.float32) * depth_scale
+        # breakpoint()
+        # cv2.imshow("Orbbec Aligned Depth Frame.png", (depth / np.max(depth) * 255).astype(np.uint8))
+        # print(depth)
 
         # threshold out-of-range
         depth = np.where(
