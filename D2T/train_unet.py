@@ -30,8 +30,8 @@ from tqdm import tqdm  # Add tqdm for progress bars
 
 # ---------- import your dataset (make sure the file is in PYTHONPATH) ----------
 from datasets.ontouch_dataset import DepthToTouchDataset
-from imagine2touch_session.D2t_utils.unet_utils import ensure_dir, psnr, set_seed
-from imagine2touch_session.models.unet import UNetSmall
+from D2T.D2t_utils.unet_utils import ensure_dir, psnr, set_seed
+from D2T.models.unet import UNetSmall
 
 import cv2
 import torch
