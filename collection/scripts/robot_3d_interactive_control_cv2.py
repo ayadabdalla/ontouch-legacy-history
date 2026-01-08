@@ -681,6 +681,13 @@ class RobotInteractiveController:
         # Store current frame pose data for easy access across all views
         self.current_frame_poses = reconstructor_dict
 #------------- check with Abdullah----------
+
+
+
+        # self.sam3d_reconstructors[cam],ts,current_trajectory_length=sam3d_process.get('latest_output')
+
+
+
         # Stores SAM3D outputs for each camera
         if self.enable_sam2 and hasattr(self, "sam3d_reconstructors"):
             for cam, sam3d in self.sam3d_reconstructors.items():
@@ -688,7 +695,8 @@ class RobotInteractiveController:
                 rgb = self.camera_images.get(cam)
                 mask = self.masks.get(cam)
                 depth = self.camera_depth_data.get(cam)
-                depth_scale = self.camera_depth_data_scale.get(cam, 1000.0)
+                # depth_scale = self.camera_depth_data_scale.get(cam, 1000.0)
+                depth_scale  = 1000
 
                 if rgb is None or mask is None:
                     continue
@@ -712,6 +720,8 @@ class RobotInteractiveController:
 
                 except Exception as e:
                     print(f"[SAM3D] Failed on camera {cam}: {e}")
+                    self.current_sam3d_outputs[cam] = np.nan
+                    self.current_sam3d_valid = False                    
 
         # Create and display main view
         if self.current_color_image is not None:

@@ -42,7 +42,7 @@ def main():
     file_names.sort()
     for file_name in file_names:
         cfg.TRAJ_PATH = os.path.join(file_name, "robot_joint_states/robot_joint_states.npy")
-        cfg.RECON_PATH = os.path.join(file_name, "reconstructor_output/reconstructor_output.npy")
+        cfg.RECON_PATH = os.path.join(file_name, "sam3D_output_orbbec/sam3D_all_frames.npy")
         logging.info("Loading model: %s", cfg.MJ_XML)
         model = mj.MjModel.from_xml_path(cfg.MJ_XML)
         data  = mj.MjData(model)

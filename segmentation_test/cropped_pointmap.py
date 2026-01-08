@@ -60,7 +60,7 @@ else:
 red   = np.array([1.0, 0.0, 0.0])
 green = np.array([0.0, 1.0, 0.0])
 
-breakpoint()
+# breakpoint()
 low_mask  = points[:,2] <=0.770
 high_mask = points[:,2] > 1.19
 

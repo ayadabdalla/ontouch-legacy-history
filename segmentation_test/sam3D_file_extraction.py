@@ -4,7 +4,7 @@ import json
 import os
 
 #change this to loop over each frame by index, right now i have set it to only one frame extraction to debug
-FRAME_NPZ_PATH = "/home/opid30up/ontouch/data/soft_objects/Strawberry_0/extracted_recording_1763481457/checkformask/sam3D_output/00062.npz"
+FRAME_NPZ_PATH = "/home/opid30up/ontouch/data/soft_objects/Strawberry_0/extracted_recording_1763481457/sam3D_output_rs_D405/00124.npz"
 
 BASE_DIR = os.path.dirname(FRAME_NPZ_PATH)
 FRAME_ID = os.path.splitext(os.path.basename(FRAME_NPZ_PATH))[0]

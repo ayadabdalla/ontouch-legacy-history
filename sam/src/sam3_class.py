@@ -10,10 +10,6 @@ from .inference import Inference
 from threeDPerception.utils import depth_color_mask_to_rgbd
 import open3d as o3d
 import torch
-import matplotlib.pyplot as plt
-
-
-
 
 class SAM3DReconstructor:
     """
@@ -173,24 +169,11 @@ class SAM3DReconstructor:
         mask_bin = self._to_binary_mask(mask).astype(bool)
         H, W = depth.shape
 
-        # ---------- 1) SAVE RAW DEPTH (INPUT) ----------
-        os.makedirs("debug_depth_raw", exist_ok=True)
-        depth_m = depth.astype(np.float32) / float(depth_scale)
-        depth_m[~np.isfinite(depth_m)] = 0.0
-        raw_norm = cv2.normalize(depth_m, None, 0, 255, cv2.NORM_MINMAX)
-        raw_norm = raw_norm.astype(np.uint8)
-        cv2.imwrite(f"debug_depth_raw/depth_raw_{frame_idx:06d}.png", raw_norm)
-
         # Intrinsics
         # print( self.intr)
         fx, fy = self.intr.get_focal_length()
         cx, cy = self.intr.get_principal_point()
         print(fx, fy, cx, cy)
-        # fx = self.intr['fx']
-        # fy = self.intr['fy']
-        # cx = self.intr['ppx']
-        # cy = self.intr['ppy']
-
         # Depth → meters
         z = depth.astype(np.float32) / float(depth_scale)
         z[~np.isfinite(z)] = 0.0
@@ -238,14 +221,6 @@ class SAM3DReconstructor:
             can_fill = invalid & (cntv > 0)
             z[can_fill] = sumv[can_fill] / cntv[can_fill]
 
-        # Visualization ----------
-        os.makedirs("debug_depth_processed", exist_ok=True)
-        z_vis = z.copy()
-        z_vis[~np.isfinite(z_vis)] = 0.0
-        proc_norm = cv2.normalize(z_vis, None, 0, 255, cv2.NORM_MINMAX)
-        proc_norm = proc_norm.astype(np.uint8)
-        cv2.imwrite(f"debug_depth_processed/depth_proc_{frame_idx:06d}.png", proc_norm)
-
         # Back-project ----------
         u, v = np.meshgrid(np.arange(W), np.arange(H))
         x = (u - cx) * z / fx
@@ -257,6 +232,17 @@ class SAM3DReconstructor:
         pointmap[~mask_bin] = np.nan
         pointmap[z == 0] = np.nan
 
+        # Saving point cloud for debugging
+        valid_points = pointmap.view(np.ndarray)
+        valid_points = valid_points.reshape(-1, 3)
+        valid_points = valid_points[~np.isnan(valid_points).any(axis=1)]  # Removing NaN values
+
+        # Create a point cloud object from the valid points
+        pcd = o3d.geometry.PointCloud()
+        pcd.points = o3d.utility.Vector3dVector(valid_points)
+
+        # Save the point cloud to a PLY file
+        o3d.io.write_point_cloud("output_pointcloud.ply", pcd)
         pointmap = torch.from_numpy(pointmap).float()
 
         # SAM3D Inference
