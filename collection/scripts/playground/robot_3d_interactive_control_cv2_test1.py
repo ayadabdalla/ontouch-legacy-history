@@ -4,7 +4,6 @@ import queue
 import signal
 import sys
 import threading
-from unittest import result
 import cv2
 import numpy as np
 from omegaconf import OmegaConf
@@ -13,7 +12,6 @@ import time
 from typing import List, Optional, Dict, Tuple
 import open3d as o3d
 import torch
-import json
 
 # repository dependencies
 from RoMa_session.RoMa_session import RoMaSession
@@ -30,10 +28,10 @@ from cotracker_session.cotracker_session import CoTrackerSession
 from clients.rpc_client import RPCClient
 from camera.realsense_camera import RealSenseCamera
 from camera.orbbec_camera import OrbbecCamera
-from tracker.OnlineObjectReconstructor import OnlineObjectReconstructor
-from tracker.Onlineo3d_viewer import ContinuousO3DViewer
-from tracker.utils import make_o3d_intrinsics
-from tracker.reference_index_picker import pick_reference_indices_on_geometry
+from threeDPerception.OnlineObjectReconstructor import OnlineObjectReconstructor
+from threeDPerception.Onlineo3d_viewer import ContinuousO3DViewer
+from threeDPerception.utils import make_o3d_intrinsics
+from threeDPerception.reference_index_picker import pick_reference_indices_on_geometry
 from sam.src.sam2_class import SAM2Segmentator
 
 # device libraries
@@ -70,10 +68,6 @@ class RobotInteractiveController:
             cfg: Preloaded OmegaConf configuration object
         """
         self.cfg = cfg
-        # Force controller / blocking mode
-        self.force_mode = False
-        self.force_windows_cleared = False
-
 
         # Feature toggles
         self.enable_3D_pose_tracker = self.cfg.enable_3D_pose_tracker
@@ -88,8 +82,6 @@ class RobotInteractiveController:
         self.robot_url = self.cfg.robot_url
         self.digit_serials = self.cfg.DIGIT_SERIALS
         self.camera_extrinsics: Dict[str, np.ndarray] = {}
-        self.current_frame_idx = 0
-        self.force_start_frame_idx = None
 
         # Algorithms and models
         self.sam2_model_cfg = self.cfg.sam2_cfg.model_cfg
@@ -108,7 +100,8 @@ class RobotInteractiveController:
         self.force_controller = None
 
         self.gt_mesh_path = self.cfg.gt_mesh_path
-        self.pose_reconstructor: Optional[OnlineObjectReconstructor] = None
+        self.pose_reconstructors: Dict[str, OnlineObjectReconstructor] = {}
+        # TODO: add variable for sam3 on 3 cameras
         self.threed_object_poses: List[Dict[str, np.ndarray]] = []
         self.target_ref_indices: Optional[np.ndarray] = None
 
@@ -120,9 +113,9 @@ class RobotInteractiveController:
         self.cotracker_key_window = "Click points (ENTER=start, BACKSPACE=undo)"
         self.cotracker_checkpoint: str | None = None
         self.cotracker: CoTrackerSession | None = None
-        self.tracking_mode: bool = False
+        self.co_tracker_tracking_mode: bool = False
         self.display_image_tracker: Optional[np.ndarray] = None
-        self.tracker_active: bool = False
+        self.co_tracker_tracker_active: bool = False
         self.object_observation_keypoints: List[List[Tuple[int, int]]] = []
 
         self.roma: RoMaSession | None = None
@@ -150,11 +143,14 @@ class RobotInteractiveController:
         self.camera_images: Dict[str, np.ndarray] = {}
         self.camera_depth_data: Dict[str, np.ndarray] = {}
         self.camera_depth_data_scale: Dict[str, float] = {}
+        self.current_frame_poses: Dict[str, Tuple] = {}
+        self.camera_frame_timestamps: Dict[str, float] = {}  # Track when each camera got new frame
 
         # Visualization windows
         self.main_window = "Robot Interactive Controller"
         self.depth_window = "Depth View"
         self.segmentation_window = "Segmentation View"
+        self.orbbec_window = "Orbbec Camera"
         self.realsense_windows = {
             "rs_D435": "RealSense Camera 1",
             "rs_D405": "RealSense Camera 2",
@@ -307,35 +303,52 @@ class RobotInteractiveController:
             else:
                 self.viewer = None
 
-            # Initialize 3D object pose tracker
+            # Initialize 3D object pose tracker for each camera
             if self.enable_3D_pose_tracker:
-                # Load the full CAD model
-                gt_mesh = o3d.io.read_triangle_mesh(self.gt_mesh_path)
-                vertices = np.asarray(gt_mesh.vertices)
-                vertices /= 1000.0  # Convert from mm to meters
-                # vertices *= 0.2     # Scale down to 20% of original size
-                gt_mesh.vertices = o3d.utility.Vector3dVector(vertices)
-                gt_mesh.compute_vertex_normals()
-            
-                cam_int = self.cfg.CAMERA_INTRINSICS[self.active_camera]
-                width, height = self.cfg.CAMERA_RESOLUTIONS[self.active_camera]
-                intrinsics = make_o3d_intrinsics(
-                    cam_int["fx"], cam_int["fy"], cam_int["cx"], cam_int["cy"], width, height
-                )
-
-                # Get the camera-to-robot transformation
-                cam2robot = self.camera_extrinsics[self.active_camera]
-
-                # Now safe to create reconstructor
-                self.pose_reconstructor = OnlineObjectReconstructor(
-                    intrinsics,
-                    cam2robot,
-                    gt_geom=gt_mesh,
-                    viewer=self.viewer,
-)
-
-                print("Pose tracker initialized successfully", self.pose_reconstructor)
-
+                print("Initializing 3D pose trackers for all cameras...")
+                
+                # Get list of all cameras
+                cam_list = []
+                if self.enable_orbbec:
+                    cam_list.append("orbbec")
+                if self.enable_realsense:
+                    cam_list.extend(self.realsense_cameras.keys())
+                
+                # Create a pose reconstructor for each camera
+                for cam in cam_list:
+                    # Load a separate CAD model instance for each camera to avoid shared state issues
+                    gt_mesh = o3d.io.read_triangle_mesh(self.gt_mesh_path)
+                    vertices = np.asarray(gt_mesh.vertices)
+                    vertices /= 1000.0  # Convert from mm to meters
+                    # vertices *= 0.2     # Scale down to 20% of original size
+                    gt_mesh.vertices = o3d.utility.Vector3dVector(vertices)
+                    gt_mesh.compute_vertex_normals()
+                    
+                    # Build Open3D intrinsics for this camera
+                    cam_int = self.cfg.CAMERA_INTRINSICS[cam]
+                    width, height = self.cfg.CAMERA_RESOLUTIONS[cam]
+                    intrinsics = make_o3d_intrinsics(
+                        cam_int["fx"],
+                        cam_int["fy"],
+                        cam_int["cx"],
+                        cam_int["cy"],
+                        width,
+                        height,
+                    )
+                    # Get the camera-to-robot transformation
+                    cam2robot = self.camera_extrinsics[cam]
+                    
+                    # Instantiate the pose tracker for this camera
+                    # Only the first camera gets the viewer to avoid multiple viewer instances
+                    self.pose_reconstructors[cam] = OnlineObjectReconstructor(
+                        intrinsics,
+                        cam2robot,
+                        gt_geom=gt_mesh,
+                        viewer=self.viewer if cam == cam_list[0] else None,
+                    )
+                    print(f"Pose tracker initialized for camera: {cam}")
+                
+                print(f"Initialized {len(self.pose_reconstructors)} pose trackers successfully")
 
             from sparsh.scripts.digit_force_estimation import (
                 demo,
@@ -412,45 +425,7 @@ class RobotInteractiveController:
 
         try:
             while self.running:
-
-                # ===========================================================
-                #      FORCE MODE: block normal loop while force is running
-                # ===========================================================
-                if self.force_mode:
-                    if not self.force_windows_cleared:
-                        # Close all existing UI windows so force model is isolated
-                        cv2.destroyAllWindows()
-                        self.force_windows_cleared = True
-                        print("[Force Mode] Closed all camera/visualization windows.")
-
-                    # Check if force controller has finished
-                    # if self._force_running and not self._force_queue.empty():
-                    if not self._force_queue.empty():
-                        result = self._force_queue.get()
-                        print("*** Force controller finished ***")
-
-                        # self._force_running = False
-                        self.force_mode = False      # exit force mode
-                        self.force_windows_cleared = False
-                        self.active_camera = "orbbec"
-
-                        print("[Force Mode] Reinitializing display windows...")
-                        self._initialize_opencv_windows()
-                        continue  # go back to normal loop
-
-                    # Still allow key handling (e.g., exit)
-                    key = cv2.waitKey(1) & 0xFF
-                    if key != 255:
-                        if not self._handle_keyboard_input(key):
-                            break
-
-                   
-                    time.sleep(0.005)
-                    continue  # IMPORTANT: skip camera processing & recording
-
-                # ===========================================================
-                #                  NORMAL MODE (full UI)
-                # ===========================================================
+                # Process frames from all cameras
                 try:
                     self._process_all_frames()
                 except Exception as e:
@@ -467,17 +442,18 @@ class RobotInteractiveController:
         finally:
             self.cleanup()
 
-
     def _process_all_frames(self):
         """Process frames from all active cameras."""
         # Process Orbbec camera
         if self.enable_orbbec:
             color_image, depth_data, orbbec_scale = (
                 self.orbbec_camera.get_aligned_rgbd()
-            )  # TODO: use orbbec_scale
+            )
             if color_image is not None:
                 self.camera_images["orbbec"] = color_image
                 self.camera_depth_data["orbbec"] = depth_data
+                self.camera_depth_data_scale["orbbec"] = orbbec_scale if orbbec_scale is not None else 1000.0
+                self.camera_frame_timestamps["orbbec"] = time.time()
 
                 # Update main display if Orbbec is active camera
                 if self.active_camera == "orbbec":
@@ -494,6 +470,7 @@ class RobotInteractiveController:
                             self.camera_images[name] = image
                             self.camera_depth_data[name] = depth
                             self.camera_depth_data_scale[name] = scale
+                            self.camera_frame_timestamps[name] = time.time()
 
                             # Update main display if this RealSense is active camera
                             if self.active_camera == name:
@@ -507,53 +484,122 @@ class RobotInteractiveController:
                         print(f"Error getting image from {name}: {e}")
                         continue
 
+        # Update SAM2 masks if enabled
+        if self.enable_sam2:
+            # First update the active camera if it has streaming
+            active_cam = self.active_camera
+            if active_cam in self.sam2_segmentators and self.sam2_streaming_started.get(active_cam, False):
+                seg = self.sam2_segmentators[active_cam]
+                color = self.camera_images.get(active_cam)
+                if seg and color is not None:
+                    # Update streaming segmentation with current frame
+                    _, _ = seg.update_stream_frame(color, obj_id=1)
+                    # Get updated mask for active camera
+                    self.masks[active_cam] = seg.get_best_mask()
+            
+            # Now propagate mask to all other cameras
+            if active_cam in self.masks and self.masks[active_cam] is not None:
+                active_mask = self.masks[active_cam]
+                
+                # For each other camera, use the active camera's mask as reference
+                for cam, color in self.camera_images.items():
+                    if cam == active_cam:
+                        continue  # Already updated above
+                    
+                    if cam not in self.sam2_segmentators:
+                        continue
+                    
+                    # Copy the mask from active camera for now
+                    # This is a simple approach - could be improved with proper 3D projection
+                    if color is not None:
+                        # # Initialize streaming for other cameras if not already done
+                        if self.sam2_streaming_started.get(cam, False):
+                        
+                            # Update streaming for this camera
+                            seg = self.sam2_segmentators.get(cam)
+                            if seg and self.sam2_streaming_started.get(cam, False):
+                                try:
+                                    _, _ = seg.update_stream_frame(color, obj_id=1)
+                                    self.masks[cam] = seg.get_best_mask()
+                                except:
+                                    # Fallback: use active camera's mask
+                                    self.masks[cam] = active_mask.copy()
+                            else:
+                                # No streaming, use active camera's mask as fallback
+                                self.masks[cam] = active_mask.copy()
+            
+            # For cameras without masks yet, get their best mask
+            for cam, color in self.camera_images.items():
+                if cam not in self.masks or self.masks[cam] is None:
+                    seg = self.sam2_segmentators.get(cam)
+                    if seg and color is not None:
+                        self.masks[cam] = seg.get_best_mask()
+
+        # Update 3D pose reconstruction for all cameras (independent of SAM2)
+        reconstructor_dict = {}
+        if self.enable_3D_pose_tracker:
+            for cam, color in self.camera_images.items():
+                if cam not in self.pose_reconstructors:
+                    continue
+                    
+                # Use camera-specific pose reconstructor
+                depth = self.camera_depth_data.get(cam)
+                if color is None or depth is None:
+                    continue
+                    
+                # Get mask if SAM2 is enabled, otherwise None
+                mask = self.masks.get(cam) if self.enable_sam2 else None
+                
+                # Only use observation keypoints for the camera that CoTracker is bound to
+                # Other cameras get None since the keypoints are in a different camera's pixel space
+                observation_keypoints = None
+                if hasattr(self.cotracker, 'bound_camera') and self.cotracker.bound_camera == cam:
+                    observation_keypoints = self.object_observation_keypoints
+                
+                # Update the camera-specific pose reconstructor
+                pose_reconstructor = self.pose_reconstructors[cam]
+                
+                # Determine correct depth_scale (units per meter)
+                # TODO::get from self.camera_depth_data_scale
+                if cam == "orbbec":
+                    depth_scale_param = 1000.0  # Orbbec depth is in mm
+                elif  cam == "rs_D435":
+                    depth_scale_param = 1000.0  # D435 depth is in mm 
+                elif cam == "rs_D405":
+                    depth_scale_param = 10000.0  # D405 depth is in 0.1mm
+                
+                reconstructor_dict[cam] = pose_reconstructor.update(
+                    color,
+                    depth,
+                    mask,
+                    observation_keypoints,
+                    depth_scale=depth_scale_param,
+                    force_update=True,  # Always update all cameras, don't skip due to rate limiting
+                    camera_name=cam,
+                )
+            self.threed_object_poses.append(reconstructor_dict) # store poses per frame
+
+        # Store current frame pose data for easy access across all views
+        self.current_frame_poses = reconstructor_dict
+
         # Create and display main view
         if self.current_color_image is not None:
             display_image = self._create_display_image(self.current_color_image)
+            # Add 3D pose overlay to main display
+            if self.enable_3D_pose_tracker and self.active_camera in self.current_frame_poses:
+                display_image = self._overlay_3d_pose_on_image(
+                    self.current_frame_poses[self.active_camera], 
+                    display_image,
+                    self.active_camera
+                )
 
         # Display depth visualization
         if self.current_depth_data is not None:
             depth_colormap = self._create_depth_colormap(self.current_depth_data)
             cv2.imshow(self.depth_window, depth_colormap)
 
-        if self.enable_sam2:
-            reconstructor_dict = {}
-            for cam, color in self.camera_images.items():
-                seg = self.sam2_segmentators.get(cam)
-                if seg and color is not None:
-                    self.masks[cam] = seg.get_best_mask()
-
-                if self.enable_3D_pose_tracker and self.pose_reconstructor:
-                    # Integrate each camera's RGB-D into the TSDF volume sequentially
-                        depth = self.camera_depth_data.get(cam)
-                        if color is None or depth is None:
-                            continue
-                        mask = self.masks.get(cam)
-                        cam2robot = self.camera_extrinsics.get(cam, np.eye(4))
-                        intr = make_o3d_intrinsics(
-                            self.cfg.CAMERA_INTRINSICS[cam]["fx"],
-                            self.cfg.CAMERA_INTRINSICS[cam]["fy"],
-                            self.cfg.CAMERA_INTRINSICS[cam]["cx"],
-                            self.cfg.CAMERA_INTRINSICS[cam]["cy"],
-                            self.cfg.CAMERA_RESOLUTIONS[cam][0],
-                            self.cfg.CAMERA_RESOLUTIONS[cam][1],
-                        )
-                        # Update the pose reconstructor with this camera's data
-                        if self.pose_reconstructor is not None:
-                            self.pose_reconstructor.intr = intr
-                            self.pose_reconstructor.cam2robot = cam2robot
-                        reconstructor_dict[cam] = self.pose_reconstructor.update(
-                                color,
-                                depth,
-                                mask,
-                                self.object_observation_keypoints,
-                            depth_scale=1 / self.camera_depth_data_scale.get(cam, 1 / 1000.0),
-                            camera_name=cam,
-                        )
-            self.threed_object_poses.append(reconstructor_dict) # Store poses per frame
-
         # --- CoTracker frame ingestion & step ---
-        if self.tracking_mode and self.current_color_image is not None:
+        if self.co_tracker_tracking_mode and self.current_color_image is not None:
             # bind once
             if self.cotracker.bound_camera is None:
                 self.cotracker.bound_camera = self.active_camera
@@ -574,22 +620,28 @@ class RobotInteractiveController:
 
                     # --- build a consistent in-bounds + in-mask index ---
                     mask = self.masks.get(self.cotracker.bound_camera)
-                    H, W = mask.shape  # mask from the active camera
                     x = pts[:, 0]
                     y = pts[:, 1]
+                    
+                    if mask is not None:
+                        H, W = mask.shape  # mask from the active camera
+                        # in-bounds (before integer indexing)
+                        in_bounds = (x >= 0) & (y >= 0) & (x < W) & (y < H)
 
-                    # in-bounds (before integer indexing)
-                    in_bounds = (x >= 0) & (y >= 0) & (x < W) & (y < H)
+                        # integer pixel coords for mask lookup
+                        xi = x.clip(0, W - 1).astype(int)
+                        yi = y.clip(0, H - 1).astype(int)
 
-                    # integer pixel coords for mask lookup
-                    xi = x.clip(0, W - 1).astype(int)
-                    yi = y.clip(0, H - 1).astype(int)
+                        # in-SAM mask
+                        in_sam = mask[yi, xi].astype(bool)   # force boolean mask
 
-                    # in-SAM mask
-                    in_sam = mask[yi, xi].astype(bool)   # force boolean mask
-
-                    # final selection
-                    sel = in_bounds & in_sam
+                        # final selection
+                        sel = in_bounds & in_sam
+                    else:
+                        # No mask available, just check bounds using image shape
+                        H, W = self.current_color_image.shape[:2]
+                        in_bounds = (x >= 0) & (y >= 0) & (x < W) & (y < H)
+                        sel = in_bounds
                     pts_sel = pts[sel]
                     if vis_t is None:
                         vis_sel = np.ones((pts_sel.shape[0],), dtype=bool)
@@ -612,9 +664,9 @@ class RobotInteractiveController:
             and self.show_segmentation
             and self.sam2_segmentators[self.active_camera]
         ):
-            self._display_segmentation_view(
-                self.threed_object_poses[-1].get(self.active_camera)
-            )
+            # Use current frame poses for synchronization
+            pose_data = self.current_frame_poses.get(self.active_camera) if hasattr(self, 'current_frame_poses') else None
+            self._display_segmentation_view(pose_data, self.active_camera)
 
         # Display individual camera feeds
         self._display_individual_camera_feeds()
@@ -623,7 +675,7 @@ class RobotInteractiveController:
         self._display_digit_frames()
 
         # display only with cotracker frequency if it is initialized, otherwise display with the camera frequency
-        if self.tracking_mode and self.cotracker.has_model:
+        if self.co_tracker_tracking_mode and self.cotracker.has_model:
             if self.display_image_tracker is not None:
                 cv2.imshow(self.main_window, self.display_image_tracker)
         else:
@@ -633,47 +685,59 @@ class RobotInteractiveController:
         if self.enable_recording:
             self._record_frame()
 
-    def _display_segmentation_view(self, pose=None):
+    def _display_segmentation_view(self, pose_data=None, camera_name=None):
         """Display streaming segmentation overlay in separate window."""
+        if camera_name is None:
+            camera_name = self.active_camera
+            
         if (
-            not self.sam2_segmentators[self.active_camera]
+            not self.sam2_segmentators.get(camera_name)
             or self.current_color_image is None
         ):
             return
 
         # Convert image to RGB if active camera is a RealSense (contains 'rs')
         overlay = self.current_color_image.copy()
-        if "rs" in self.active_camera:
+        if "rs" in camera_name:
             overlay = cv2.cvtColor(overlay, cv2.COLOR_RGB2BGR)
         # Only display overlay if streaming is active
         if hasattr(self, "sam2_streaming_started") and self.sam2_streaming_started.get(
-            self.active_camera, False
+            camera_name, False
         ):
             overlay, mask_centroid = self.sam2_segmentators[
-                self.active_camera
+                camera_name
             ].update_stream_frame(self.current_color_image, obj_id=1)
             self.mask_centroid = mask_centroid
             # overlay a 3d rgb axis if pose is provided on the 2D image
-            overlay = self._overlay_3d_pose_on_image(pose, overlay)
+            overlay = self._overlay_3d_pose_on_image(pose_data, overlay, camera_name)
 
         else:
             overlay = self.current_color_image.copy()
+            # Still add 3D pose overlay even if segmentation streaming is not active
+            if pose_data is not None:
+                overlay = self._overlay_3d_pose_on_image(pose_data, overlay, camera_name)
 
         if overlay is not None:
             cv2.imshow(self.segmentation_window, overlay)
 
-    def _overlay_3d_pose_on_image(self, pose, overlay):
-
-        if pose[1]['camera'] != self.active_camera:
-            print(f"Camera mismatch: {pose[1]['camera']} != {self.active_camera}")
+    def _overlay_3d_pose_on_image(self, pose_data, overlay, camera_name):
+        """Overlay 3D pose axes on image for specified camera."""
+        if pose_data is None:
             return overlay
-        if pose[0] is not None:
+            
+        # pose_data is (pose_matrix, metrics_dict)
+        if pose_data[0] is not None:
+            # Check if pose is identity matrix (no detection)
+            pose_matrix = pose_data[0]
+            if np.allclose(pose_matrix, np.eye(4), atol=1e-6):
+                return overlay  # Skip overlay for identity pose
+            
             axis_length = 0.1
             # Apply inverse of cam2robot on the pose
-            cam2robot_inv = np.linalg.inv(self.camera_extrinsics[self.active_camera])
-            pose_in_camera_frame = np.dot(cam2robot_inv, pose[0])
+            cam2robot_inv = np.linalg.inv(self.camera_extrinsics[camera_name])
+            pose_in_camera_frame = np.dot(cam2robot_inv, pose_matrix)
             # convert intr to OpenCV format from Open3D
-            intr = self.cfg.CAMERA_INTRINSICS[self.active_camera]
+            intr = self.cfg.CAMERA_INTRINSICS[camera_name]
             # OpenCV intrinsic matrix
             intr_cv = np.array(
                 [[intr["fx"], 0, intr["cx"]], [0, intr["fy"], intr["cy"]], [0, 0, 1]],
@@ -695,14 +759,57 @@ class RobotInteractiveController:
 
     def _display_individual_camera_feeds(self):
         """Display individual camera feeds in separate windows."""
+        # Display Orbbec camera
+        if self.enable_orbbec and "orbbec" in self.camera_images:
+            image = self.camera_images["orbbec"]
+            display_image = image.copy()
+            
+            # Add 3D pose overlay if available (before resize to use correct intrinsics)
+            if self.enable_3D_pose_tracker and hasattr(self, 'current_frame_poses') and "orbbec" in self.current_frame_poses:
+                display_image = self._overlay_3d_pose_on_image(
+                    self.current_frame_poses["orbbec"],
+                    display_image,
+                    "orbbec"
+                )
+            
+            # Resize for display
+            display_image = cv2.resize(display_image, (640, 480))
+            
+            # Add active indicator (after resize)
+            if self.active_camera == "orbbec":
+                cv2.putText(
+                    display_image,
+                    "ACTIVE",
+                    (10, 30),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    1,
+                    (0, 255, 0),
+                    2,
+                )
+            
+            cv2.imshow(self.orbbec_window, display_image)
+        
         # Display RealSense cameras
         for name, window_name in self.realsense_windows.items():
             if name in self.camera_images:
-                # Resize for display
                 image = self.camera_images[name]
-                display_image = cv2.resize(image, (640, 480))
+                display_image = image.copy()
+                
+                # Add 3D pose overlay if available (before resize and color conversion to use correct intrinsics)
+                if self.enable_3D_pose_tracker and hasattr(self, 'current_frame_poses') and name in self.current_frame_poses:
+                    display_image = self._overlay_3d_pose_on_image(
+                        self.current_frame_poses[name],
+                        display_image,
+                        name
+                    )
+                
+                # Resize for display
+                display_image = cv2.resize(display_image, (640, 480))
+                
+                # convert to BGR for cv2 display
+                display_image = cv2.cvtColor(display_image, cv2.COLOR_RGB2BGR)
 
-                # Add active indicator
+                # Add active indicator (after resize)
                 if self.active_camera == name:
                     cv2.putText(
                         display_image,
@@ -713,8 +820,7 @@ class RobotInteractiveController:
                         (0, 255, 0),
                         2,
                     )
-                # convert to BGR for cv2 display
-                display_image = cv2.cvtColor(display_image, cv2.COLOR_RGB2BGR)
+                
                 cv2.imshow(window_name, display_image)
 
     def _create_display_image(self, color_image: np.ndarray) -> np.ndarray:
@@ -820,55 +926,12 @@ class RobotInteractiveController:
     def _record_frame(self):
         """Record current frame data from all cameras."""
         try:
-            if self.force_mode:
-                # record timestamp
-                self.recordings["timestamps"].append(time.time())
-
-                # record digit frames only
-                for i, (key, digit) in enumerate(self.digit_sensors.items()):
-                    try:
-                        frame = digit.get_frame_safe()
-                        self.recordings[f"digit{i+1}_frames"].append(frame)
-                    except:
-                        self.recordings[f"digit{i+1}_frames"].append(None)
-
-                # record ONLY D435 camera
-                if "rs_D435" in self.camera_images:
-                    self.recordings["rsD435_color_images"].append(self.camera_images["rs_D435"])
-                else:
-                    self.recordings["rsD435_color_images"].append(None)
-
-                if "rs_D435" in self.camera_depth_data:
-                    self.recordings["rsD435_depth_data"].append(self.camera_depth_data["rs_D435"])
-                else:
-                    self.recordings["rsD435_depth_data"].append(None)
-
-                if "rs_D435" in self.camera_depth_data_scale:
-                    self.recordings["rsD435_depth_scale"].append(
-                        self.camera_depth_data_scale["rs_D435"]
-                    )
-                else:
-                    self.recordings["rsD435_depth_scale"].append(None)
-
-                # robot/gripper state optional
-                self.recordings["robot_poses"].append(None)
-                self.recordings["robot_joint_states"].append(None)
-                self.recordings["gripper_widths"].append(None)
-
-                self.current_frame_idx += 1
-                return
-        except Exception as e:
-            pass
-        
-        try:
-            #TODO:: record the stored index of starting the force controller, if it is enabled
-            if self.enable_3D_pose_tracker and self.pose_reconstructor:
+            if self.enable_3D_pose_tracker and self.pose_reconstructors:
                 self.recordings["reconstructor_output"] = self.threed_object_poses
             self.recordings["timestamps"].append(time.time())
             self.recordings["robot_poses"].append(
                 self.robot.call("get_pose_matrix")["pose_matrix"]
             )
-
             self.recordings["robot_joint_states"].append(
                 self.robot.call("get_joint_position")["joint_positions"]
             )
@@ -878,6 +941,7 @@ class RobotInteractiveController:
             self.recordings["gripper_state"].append(self.gripper_state)
             self.recordings["active_camera"].append(self.active_camera)
 
+            # Record segmentation data #TODO
             if self.enable_sam2 and self.sam2_segmentators:
                 masks = {}
                 points = {}
@@ -936,8 +1000,6 @@ class RobotInteractiveController:
                     print(f"Error getting frame from {key}: {e}")
                     self.recordings[f"digit{i+1}_frames"].append(None)
 
-            self.current_frame_idx += 1
-
         except Exception as e:
             print(f"Error recording frame: {e}")
 
@@ -960,6 +1022,11 @@ class RobotInteractiveController:
         if self.enable_sam2:
             cv2.namedWindow(self.segmentation_window, cv2.WINDOW_NORMAL)
             cv2.resizeWindow(self.segmentation_window, 640, 480)
+
+        # Initialize Orbbec window
+        if self.enable_orbbec:
+            cv2.namedWindow(self.orbbec_window, cv2.WINDOW_NORMAL)
+            cv2.resizeWindow(self.orbbec_window, 640, 480)
 
         # Initialize RealSense windows
         for window_name in self.realsense_windows.values():
@@ -991,9 +1058,14 @@ class RobotInteractiveController:
                 500,
             )
 
+        # Position Orbbec window
+        if self.enable_orbbec:
+            cv2.moveWindow(self.orbbec_window, 0, 500)
+
         # Position RealSense windows
+        start_offset = 650 if self.enable_orbbec else 0
         for i, window_name in enumerate(self.realsense_windows.values()):
-            cv2.moveWindow(window_name, 650 * i, 500)
+            cv2.moveWindow(window_name, start_offset + 650 * i, 500)
 
     def _mouse_callback(self, event, x, y, flags, param):
         """Handle mouse clicks for point-and-click movement and segmentation."""
@@ -1005,10 +1077,10 @@ class RobotInteractiveController:
             if event == cv2.EVENT_LBUTTONDOWN:
                 print(f"Added foreground point at ({x}, {y})")
 
-                # Reset prompt points for this camera on each click
+                # Reset prompt points for active camera on each click
                 self.sam2_prompt_points[self.active_camera] = [(x, y)]
 
-                # Recreate the segmentator each time
+                # Recreate the segmentator for active camera
                 seg = SAM2Segmentator(
                     model_cfg=self.sam2_model_cfg,
                     checkpoint_path=self.sam2_checkpoint,
@@ -1016,7 +1088,7 @@ class RobotInteractiveController:
                 self.sam2_segmentators[self.active_camera] = seg
                 print(f"SAM2 segmentation reinitialized for camera: {self.active_camera}")
 
-                # Start fresh segmentation streaming
+                # Start fresh segmentation streaming for active camera
                 self.sam2_segmentators[self.active_camera].start_streaming_prompt(
                     frame=self.current_color_image,
                     points=self.sam2_prompt_points[self.active_camera],
@@ -1025,7 +1097,7 @@ class RobotInteractiveController:
                 )
 
                 self.sam2_streaming_started[self.active_camera] = True
-                print("Started SAM2 streaming segmentation.")
+                print("Started SAM2 streaming segmentation for active camera.")
                 return
 
 
@@ -1074,8 +1146,12 @@ class RobotInteractiveController:
             camera_extrinsics = self.camera_extrinsics.get(
                 self.active_camera, np.eye(4)
             )
+            if self.active_camera == "orbbec":
+                scale = 1000.0  # Orbbec depth is in mm
+            elif self.active_camera == "rs_D435" or self.active_camera == "rs_D405":
+                scale = 1 / self.camera_depth_data_scale.get(self.active_camera, 1 / 1000.0)
 
-            scale = 1 / self.camera_depth_data_scale.get(self.active_camera, 1 / 1000.0)
+            # scale = 1 / self.camera_depth_data_scale.get(self.active_camera, 1 / 1000.0)
 
             translation = [
                 (pixel_x - self.cfg.CAMERA_INTRINSICS[self.active_camera]["cx"])
@@ -1098,52 +1174,41 @@ class RobotInteractiveController:
             # Get current orientation
             current_pose = np.array(self.robot.call("get_pose_matrix")["pose_matrix"])
             rotation = current_pose[:3, :3]
-            current_rotation = R.from_matrix(rotation).as_euler("xyz", degrees=False)
+            current_rotation = rotation
+            # current_rotation = R.from_matrix(rotation).as_euler("xyz", degrees=False)
 
             # if z-component smaller than 0.05 set it to 0.05
             if translation[2] < 0.05:
                 translation[2] = 0.05
 
             print(f"Moving to: {translation.tolist()}")
-            result = self.robot.call(
-                "set_cartesian_position",
-                {
-                    "position": translation.tolist(),
-                    "orientation": current_rotation.tolist(),
-                },
-            )
+            try:
+                result = self.robot.call(
+                    "set_cartesian_position",
+                    {
+                        "position": translation.tolist(),
+                        "orientation": current_rotation.tolist(),
+                    },
+                )
+            except Exception as e:
+                result = self.robot.call("automatic_error_recovery")
             print(result)
 
         except Exception as e:
             print(f"Error in mouse callback: {e}")
 
     def _run_force_model(self):
-        # this runs in a background thread
-        result = self.force_controller.run_model()
-        tactile_images = result.get("tactile_images", [])
-        force_logs = result.get("force_logs", [])
-
-        if self.force_start_frame_idx is not None:
-            for log_entry in force_logs:
-                log_entry["frame_index"] = self.force_start_frame_idx
-
-        # Store force logs into recordings if enabled
-        if self.enable_recording and self.recordings is not None:
-            self.recordings.setdefault("force_logs", [])
-            self.recordings["force_logs"].extend(force_logs)
-            self.recordings.setdefault("sparsh_tactile_images", [])
-            self.recordings["sparsh_tactile_images"].extend(tactile_images)
-
-        # Hand the full result back to the main loop (we only use it as a signal)
-        self._force_queue.put(result)
-        # self._force_running = False
-
+        # this runs in the background thread
+        tactile_images = self.force_controller.run_model()
+        # hand the result back
+        self._force_queue.put(tactile_images)
+        self._force_running = False
 
     def _handle_keyboard_input(self, key: int) -> bool:
         """Handle keyboard input for robot control. Returns True to continue, False to quit."""
         try:
             # Quit on 'e'
-            if key == ord("e"):
+            if key == ord("0"):
                 return False
 
             # Camera switching
@@ -1235,19 +1300,24 @@ class RobotInteractiveController:
                     self.current_color_image
                 ):
                     self.cotracker.reset()
-                    self.tracking_mode = False
+                    self.co_tracker_tracking_mode = False
                 else:
-                    self.tracking_mode = True
+                    self.co_tracker_tracking_mode = True
                     self.cotracker.resume()
                 return True
 
             if key == ord("9"):  # pick target reference indices
                 try:
-                    if not (self.enable_3D_pose_tracker and self.pose_reconstructor):
-                        print("Pose reconstructor not available.")
+                    if not (self.enable_3D_pose_tracker and self.pose_reconstructors):
+                        print("Pose reconstructors not available.")
                         return True
+                    # Use the active camera's reconstructor
+                    if self.active_camera not in self.pose_reconstructors:
+                        print(f"No pose reconstructor for active camera: {self.active_camera}")
+                        return True
+                    
                     # fetch the target geometry from the tracker
-                    tracker = self.pose_reconstructor.tracker
+                    tracker = self.pose_reconstructors[self.active_camera].tracker
                     target_geom = getattr(tracker, "target_pcd", None) or getattr(tracker, "target_pcd_raw", None)
                     if target_geom is None:
                         print("No target geometry found on tracker.")
@@ -1261,7 +1331,10 @@ class RobotInteractiveController:
 
                     self.target_ref_indices = picked
                     print(f"Picked reference indices: {self.target_ref_indices}")
-                    self.pose_reconstructor.set_reference_indices(self.target_ref_indices)
+                    # Set reference indices for all cameras
+                    for cam, reconstructor in self.pose_reconstructors.items():
+                        reconstructor.set_reference_indices(self.target_ref_indices)
+                        print(f"Set reference indices for {cam}")
                     print(f"Picked {picked.size} target indices.")
                 except Exception as e:
                     print(f"Reference picking failed: {e}")
@@ -1271,11 +1344,16 @@ class RobotInteractiveController:
                 "y"
             ):  # pick target reference indices from IMAGE (main camera)
                 try:
-                    if not (self.enable_3D_pose_tracker and self.pose_reconstructor):
-                        print("Pose reconstructor not available.")
+                    if not (self.enable_3D_pose_tracker and self.pose_reconstructors):
+                        print("Pose reconstructors not available.")
+                        return True
+                    
+                    # Use the active camera's reconstructor
+                    if self.active_camera not in self.pose_reconstructors:
+                        print(f"No pose reconstructor for active camera: {self.active_camera}")
                         return True
 
-                    tracker = self.pose_reconstructor.tracker
+                    tracker = self.pose_reconstructors[self.active_camera].tracker
                     target_geom = getattr(tracker, "target_pcd", None) or getattr(
                         tracker, "target_pcd_raw", None
                     )
@@ -1326,9 +1404,10 @@ class RobotInteractiveController:
 
                     self.target_ref_indices = picked
                     print(f"Picked reference indices: {self.target_ref_indices}")
-                    self.pose_reconstructor.set_reference_indices(
-                        self.target_ref_indices
-                    )
+                    # Set reference indices for all cameras
+                    for cam, reconstructor in self.pose_reconstructors.items():
+                        reconstructor.set_reference_indices(self.target_ref_indices)
+                        print(f"Set reference indices for {cam}")
                     print(f"Picked {picked.size} target indices.")
 
                     # set roma image from image
@@ -1343,12 +1422,12 @@ class RobotInteractiveController:
                 return True
 
             # Pause/Resume tracking: 'p'
-            if key == ord("p") and self.tracking_mode:
+            if key == ord("p") and self.co_tracker_tracking_mode:
                 if self.cotracker.is_active:
                     self.cotracker.pause()
                 else:
                     self.cotracker.resume()
-                print(f"Tracking {'resumed' if self.tracker_active else 'paused'}")
+                print(f"Tracking {'resumed' if self.co_tracker_tracker_active else 'paused'}")
                 return True
 
             # Get current pose
@@ -1451,21 +1530,13 @@ class RobotInteractiveController:
                 return True
             # adjust gripper with force control
             elif key == ord("f"):  # Increase gripper force
-                self.force_start_frame_idx = self.current_frame_idx
-
-                # Enter force mode → main loop stops processing/recording
-                self.force_mode = True
-
-                # Start force model in a background thread
+                # spawn thread, mark as running
                 self._force_thread = threading.Thread(
-                    target=self._run_force_model,
-                    daemon=True,
+                    target=self._run_force_model, daemon=True
                 )
                 self._force_running = True
                 self._force_thread.start()
-
-                print(f"*** Starting force controller at frame index {self.force_start_frame_idx} ***")
-                return True
+                print("*** Force model started in background ***")
             elif key == ord("m"):
                 # go to mask centroid
                 if self.mask_centroid is None:
@@ -1556,6 +1627,9 @@ class RobotInteractiveController:
                 return True
 
             # Execute movement
+            current_rotation = R.from_euler(
+                "xyz", current_rotation, degrees=False
+            ).as_matrix()
             result = self.robot.call(
                 "set_cartesian_position",
                 {
@@ -1617,52 +1691,16 @@ class RobotInteractiveController:
         self.recordings["metadata"]["realsense_serials"] = self.cfg.REALSENSE_SERIALS
 
         try:
-            cfg = OmegaConf.load("collection/config/interactive_controller_cfg.yaml")
             i = 0
-            save_dir = cfg.save_dir
-            object_name = cfg.object_name  
-
-            # Find all existing Strawberry folders
-            existing_dirs = [d for d in os.listdir(save_dir) if d.startswith(object_name)]
-            if existing_dirs:
-                # Sort numerically
-                existing_dirs_sorted = sorted(existing_dirs, key=lambda x: int(x.split("_")[-1]))
-                latest_dir = existing_dirs_sorted[-1]
-                experiment_dir = os.path.join(save_dir, latest_dir)
-
-                # Check if a recording already exists in the latest folder
-                existing_files = [f for f in os.listdir(experiment_dir) if f.startswith("recording")]
-                if existing_files:
-                    # Create a new Strawberry folder since one recording already exists
-                    next_idx = int(latest_dir.split("_")[-1]) + 1
-                    experiment_dir = os.path.join(save_dir, f"{object_name}_{next_idx}")
-                    os.makedirs(experiment_dir, exist_ok=True)
-            else:
-                # If no folder exists, create the first one
-                experiment_dir = os.path.join(save_dir, f"{object_name}_{i}")
-                os.makedirs(experiment_dir, exist_ok=True)
+            object_name = "Strawberry"  # TODO: make configurable
+            # Find a unique experiment directory
+            while os.path.exists(f"data/{object_name}/{object_name}_{i}"):
+                i += 1
+            experiment_dir = f"data/recordings/{object_name}_{i}"
+            os.makedirs(experiment_dir, exist_ok=True)
             filename = os.path.join(experiment_dir, filename)
-
-            # Save recordings
             np.savez_compressed(filename, **self.recordings)
             print(f"Recordings saved to {filename}")
-            try:
-                if "force_logs" in self.recordings:
-                    timestamp = time.strftime("%Y%m%d_%H%M%S")
-                    base, _ = os.path.splitext(filename)
-                    print(" Saving force logs JSON...", base)
-                    json_path = f"{base}_force_logs_{timestamp}.json"
-
-                    with open(json_path, "w") as f:
-                        json.dump(self.recordings["force_logs"], f, indent=4, allow_nan=True)
-
-                    print(f" Force logs JSON saved beside npz → {json_path}")
-                else:
-                    print(" No force logs found, skipping JSON save.")
-            except Exception as e:
-                print(f" Error saving force logs JSON: {e}")
-
-
         except Exception as e:
             print(f"Error saving recordings: {e}")
 
@@ -1706,11 +1744,9 @@ class RobotInteractiveController:
                 digit.disconnect()
             except Exception:
                 pass
-        print("Disconnected Digit sensors.")
 
         # Save recordings if enabled
         if self.enable_recording:
-            print("Robot controller cleanup done.")
             self.save_recordings()
             
         print("Cleanup complete")

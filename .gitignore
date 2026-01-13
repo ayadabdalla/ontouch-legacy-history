@@ -13,6 +13,8 @@ phantomtouch
 data/
 *.onnx
 *.pt
+*.ply
+*.obj
 *.code-workspace
 fr3/
 wandb/

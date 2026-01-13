@@ -893,7 +893,7 @@ class StaticObjectReconstructor:
 # Example usage
 if __name__ == "__main__":
     # Load camera-to-hand transform
-    camera_transform_path = "/home/opid30up/ontouch/calibration/data/d405_hand_mounted/hand_T_camera_transform_d405_hand_mounted_fr4.npy"
+    camera_transform_path = "/home/epon04yc/ontouch/calibration/data/d405_hand_mounted/hand_T_camera_transform_d405_hand_mounted_fr4.npy" #TODO:: use cfg file
     camera_to_hand = np.load(camera_transform_path)
         # Initialize reconstructor with ICP enabled
     reconstructor = StaticObjectReconstructor(
@@ -905,7 +905,7 @@ if __name__ == "__main__":
     )
     
     # Load dataset
-    dataset_path = "/home/opid30up/ontouch/playground/utn_cup/scan_20250529_201711"
+    dataset_path = "/home/epon04yc/ontouch/playground/utn_cup/scan_20250529_201711" #TODO:: use cfg file
     reconstructor.load_dataset(dataset_path)
     
     # Analyze robot poses

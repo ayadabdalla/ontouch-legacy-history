@@ -36,9 +36,9 @@ if __name__ == "__main__":
     # rgba_image.show()
 
     # === Option 2: Process an entire directory ===
-    rgb_dir = "/home/opid30up/ontouch/data/recordings/pick_and_place/extracted_recording_1753781977/rsD435_color_images"
-    mask_dir = "/home/opid30up/ontouch/data/recordings/pick_and_place/extracted_recording_1753781977/sam2-vid_output/rs_d435"
-    output_dir = "/home/opid30up/ontouch/data/recordings/pick_and_place/extracted_recording_1753781977/alpha_frames/rs_d435"
+    rgb_dir = "/home/epon04yc/ontouch/data/recordings/pick_and_place/extracted_recording_1753781977/rsD435_color_images"
+    mask_dir = "/home/epon04yc/ontouch/data/recordings/pick_and_place/extracted_recording_1753781977/sam2-vid_output/rs_d435"
+    output_dir = "/home/epon04yc/ontouch/data/recordings/pick_and_place/extracted_recording_1753781977/alpha_frames/rs_d435"
     # Ensure the output directory exists
     if not os.path.exists(output_dir):
         os.makedirs(output_dir)
