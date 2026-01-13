@@ -1,6 +1,3 @@
-[submodule "robot-control-stack"]
-	path = robot-control-stack
-	url = git@github.com:ayadabdalla/robot-control-stack.git
 [submodule "digit-interface"]
 	path = digit-interface
 	url = https://github.com/ayadabdalla/digit-interface
