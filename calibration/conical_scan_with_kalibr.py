@@ -295,7 +295,7 @@ if __name__ == "__main__":
     output_dir = create_output_directory()
 
     # Load Kalibr configuration
-    kalibr_config = load_kalibr_config(config_path="/home/epon04yc/ontouch/calibration/conf/kalibr.yaml")
+    kalibr_config = load_kalibr_config(config_path="/home/opid30up/ontouch/calibration/conf/kalibr.yaml")
     print(f"Kalibr configuration loaded: {kalibr_config}")
     
     # Initialize Kalibr detector

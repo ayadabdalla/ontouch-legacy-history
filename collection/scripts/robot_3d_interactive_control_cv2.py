@@ -4,6 +4,7 @@ import queue
 import signal
 import sys
 import threading
+from unittest import result
 import cv2
 import numpy as np
 from omegaconf import OmegaConf
@@ -12,6 +13,7 @@ import time
 from typing import List, Optional, Dict, Tuple
 import open3d as o3d
 import torch
+import json
 
 # repository dependencies
 from RoMa_session.RoMa_session import RoMaSession
@@ -33,6 +35,7 @@ from threeDPerception.Onlineo3d_viewer import ContinuousO3DViewer
 from threeDPerception.utils import make_o3d_intrinsics
 from threeDPerception.reference_index_picker import pick_reference_indices_on_geometry
 from sam.src.sam2_class import SAM2Segmentator
+from sam.src.sam3_class import SAM3DReconstructor
 
 # device libraries
 from digit_interface import Digit
@@ -68,6 +71,12 @@ class RobotInteractiveController:
             cfg: Preloaded OmegaConf configuration object
         """
         self.cfg = cfg
+        # Force controller / blocking mode
+        self.force_mode = False
+        self.force_windows_cleared = False
+        self._force_stop_requested = False
+
+
 
         # Feature toggles
         self.enable_3D_pose_tracker = self.cfg.enable_3D_pose_tracker
@@ -77,11 +86,14 @@ class RobotInteractiveController:
         self.enable_sam2 = self.cfg.enable_sam2
         self.enable_force_controller = self.cfg.enable_force_controller
         self.enable_reconstruction_viewer = self.cfg.enable_reconstruction_viewer
+        self.sam3d_reconstructors: Dict[str, SAM3DReconstructor] = {}
 
         # Devices configurations
         self.robot_url = self.cfg.robot_url
         self.digit_serials = self.cfg.DIGIT_SERIALS
         self.camera_extrinsics: Dict[str, np.ndarray] = {}
+        self.current_frame_idx = 0
+        self.force_start_frame_idx = None
 
         # Algorithms and models
         self.sam2_model_cfg = self.cfg.sam2_cfg.model_cfg
@@ -178,6 +190,7 @@ class RobotInteractiveController:
                 "active_camera": [],
                 "segmentation_masks": [],
                 "segmentation_points": [],
+                "sam3d_outputs": [],
                 "metadata": {},
             }
             if self.enable_recording
@@ -383,6 +396,14 @@ class RobotInteractiveController:
                 certainty_threshold=self.roma_certainty_thresh,
                 click_window_title_A="RoMa: Click points in A (Enter=done, q/Esc=cancel)",
             )
+            for cam in cam_list:
+                self.sam3d_reconstructors[cam] = SAM3DReconstructor(
+                    pipeline_cfg_path=self.cfg.sam3d_pipeline_cfg,
+                    camera_name=cam,
+                    T_robot_camera=self.camera_extrinsics[cam], # Pass extrinsics for each camera
+                    compile=False, 
+                    device="cuda" if torch.cuda.is_available() else "cpu", 
+            )
 
             print("Initialization complete!")
             return True
@@ -425,7 +446,59 @@ class RobotInteractiveController:
 
         try:
             while self.running:
-                # Process frames from all cameras
+
+                #      FORCE MODE: block normal loop while force is running
+                if self.force_mode:
+
+                    if not self.force_windows_cleared:
+                        cv2.destroyAllWindows()
+                        cv2.namedWindow("Force Controller Camera", cv2.WINDOW_NORMAL)
+                        cv2.resizeWindow("Force Controller Camera", 640, 480)
+                        self.force_windows_cleared = True
+                        print("[Force Mode] Showing only the force controller camera window.")
+
+                    try:
+                        cam = (
+                            "rs_D435" if "rs_D435" in self.camera_images else
+                            "orbbec"  if "orbbec"  in self.camera_images else
+                            None
+                        )
+
+                        if cam is not None and cam in self.camera_images:
+                            img = self.camera_images[cam]
+                            if cam.startswith("rs"):
+                                img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+                            cv2.imshow("Force Controller Camera", img)
+                    except:
+                        pass
+
+                    key = cv2.waitKey(1) & 0xFF
+                    if key == ord('s'):     # <-- Stop force controller hotkey
+                        print("Stopping force controller and returning to main UI...")
+                        self.force_mode = False
+                        self.force_windows_cleared = False
+
+                        # Clear any pending messages from force thread
+                        self._force_queue = queue.Queue()
+
+                        # Re-open the main UI windows
+                        self._initialize_opencv_windows()
+                        continue
+
+                    if not self._force_queue.empty():
+                        _ = self._force_queue.get()
+                        print("*** Force controller finished ***")
+
+                        self.force_mode = False
+                        self.force_windows_cleared = False
+
+                        print("[Force Mode] Restoring UI windows...")
+                        self._initialize_opencv_windows()
+                        continue
+
+                    # IMPORTANT: Save CPU
+                    time.sleep(0.01)
+                    continue
                 try:
                     self._process_all_frames()
                 except Exception as e:
@@ -441,6 +514,7 @@ class RobotInteractiveController:
             print("\nInterrupted by user")
         finally:
             self.cleanup()
+
 
     def _process_all_frames(self):
         """Process frames from all active cameras."""
@@ -581,6 +655,32 @@ class RobotInteractiveController:
 
         # Store current frame pose data for easy access across all views
         self.current_frame_poses = reconstructor_dict
+#------------- check with ABdullah----------
+        # Stores SAM3D outputs for each camera
+        if self.enable_sam2 and hasattr(self, "sam3d_reconstructors"):
+            for cam, sam3d in self.sam3d_reconstructors.items():
+
+        # Required inputs for inference
+                rgb = self.camera_images.get(cam)
+                mask = self.masks.get(cam)
+
+                if rgb is None or mask is None:
+                    continue
+
+                try:
+                    sam3d_out = sam3d.update(
+                        rgb=rgb,
+                        mask=mask,
+                    )
+
+                    # Optional: store per-frame outputs
+                    if self.enable_recording:
+                        self.recordings["sam3d_outputs"].append({
+                            cam: sam3d_out
+                        })
+
+                except Exception as e:
+                    print(f"[SAM3D] Failed on camera {cam}: {e}")
 
         # Create and display main view
         if self.current_color_image is not None:
@@ -926,12 +1026,55 @@ class RobotInteractiveController:
     def _record_frame(self):
         """Record current frame data from all cameras."""
         try:
-            if self.enable_3D_pose_tracker and self.pose_reconstructors:
+            if self.force_mode:
+                # record timestamp
+                self.recordings["timestamps"].append(time.time())
+
+                # record digit frames only
+                for i, (key, digit) in enumerate(self.digit_sensors.items()):
+                    try:
+                        frame = digit.get_frame_safe()
+                        self.recordings[f"digit{i+1}_frames"].append(frame)
+                    except:
+                        self.recordings[f"digit{i+1}_frames"].append(None)
+
+                # record ONLY D435 camera
+                if "rs_D435" in self.camera_images:
+                    self.recordings["rsD435_color_images"].append(self.camera_images["rs_D435"])
+                else:
+                    self.recordings["rsD435_color_images"].append(None)
+
+                if "rs_D435" in self.camera_depth_data:
+                    self.recordings["rsD435_depth_data"].append(self.camera_depth_data["rs_D435"])
+                else:
+                    self.recordings["rsD435_depth_data"].append(None)
+
+                if "rs_D435" in self.camera_depth_data_scale:
+                    self.recordings["rsD435_depth_scale"].append(
+                        self.camera_depth_data_scale["rs_D435"]
+                    )
+                else:
+                    self.recordings["rsD435_depth_scale"].append(None)
+
+                # robot/gripper state optional
+                self.recordings["robot_poses"].append(None)
+                self.recordings["robot_joint_states"].append(None)
+                self.recordings["gripper_widths"].append(None)
+
+                self.current_frame_idx += 1
+                return
+        except Exception as e:
+            pass
+        
+        try:
+            #TODO:: record the stored index of starting the force controller, if it is enabled
+            if self.enable_3D_pose_tracker and self.pose_reconstructor:
                 self.recordings["reconstructor_output"] = self.threed_object_poses
             self.recordings["timestamps"].append(time.time())
             self.recordings["robot_poses"].append(
                 self.robot.call("get_pose_matrix")["pose_matrix"]
             )
+
             self.recordings["robot_joint_states"].append(
                 self.robot.call("get_joint_position")["joint_positions"]
             )
@@ -941,7 +1084,6 @@ class RobotInteractiveController:
             self.recordings["gripper_state"].append(self.gripper_state)
             self.recordings["active_camera"].append(self.active_camera)
 
-            # Record segmentation data #TODO
             if self.enable_sam2 and self.sam2_segmentators:
                 masks = {}
                 points = {}
@@ -999,6 +1141,8 @@ class RobotInteractiveController:
                 except Exception as e:
                     print(f"Error getting frame from {key}: {e}")
                     self.recordings[f"digit{i+1}_frames"].append(None)
+
+            self.current_frame_idx += 1
 
         except Exception as e:
             print(f"Error recording frame: {e}")
@@ -1190,17 +1334,32 @@ class RobotInteractiveController:
             print(f"Error in mouse callback: {e}")
 
     def _run_force_model(self):
-        # this runs in the background thread
-        tactile_images = self.force_controller.run_model()
-        # hand the result back
-        self._force_queue.put(tactile_images)
-        self._force_running = False
+        # this runs in a background thread
+        result = self.force_controller.run_model()
+        tactile_images = result.get("tactile_images", [])
+        force_logs = result.get("force_logs", [])
+
+        if self.force_start_frame_idx is not None:
+            for log_entry in force_logs:
+                log_entry["frame_index"] = self.force_start_frame_idx
+
+        # Store force logs into recordings if enabled
+        if self.enable_recording and self.recordings is not None:
+            self.recordings.setdefault("force_logs", [])
+            self.recordings["force_logs"].extend(force_logs)
+            self.recordings.setdefault("sparsh_tactile_images", [])
+            self.recordings["sparsh_tactile_images"].extend(tactile_images)
+
+        # Hand the full result back to the main loop (we only use it as a signal)
+        self._force_queue.put(result)
+        # self._force_running = False
+
 
     def _handle_keyboard_input(self, key: int) -> bool:
         """Handle keyboard input for robot control. Returns True to continue, False to quit."""
         try:
             # Quit on 'e'
-            if key == ord("0"):
+            if key == ord("e"):
                 return False
 
             # Camera switching
@@ -1522,13 +1681,21 @@ class RobotInteractiveController:
                 return True
             # adjust gripper with force control
             elif key == ord("f"):  # Increase gripper force
-                # spawn thread, mark as running
+                self.force_start_frame_idx = self.current_frame_idx
+
+                # Enter force mode → main loop stops processing/recording
+                self.force_mode = True
+
+                # Start force model in a background thread
                 self._force_thread = threading.Thread(
-                    target=self._run_force_model, daemon=True
+                    target=self._run_force_model,
+                    daemon=True,
                 )
                 self._force_running = True
                 self._force_thread.start()
-                print("*** Force model started in background ***")
+
+                print(f"*** Starting force controller at frame index {self.force_start_frame_idx} ***")
+                return True
             elif key == ord("m"):
                 # go to mask centroid
                 if self.mask_centroid is None:
@@ -1680,16 +1847,52 @@ class RobotInteractiveController:
         self.recordings["metadata"]["realsense_serials"] = self.cfg.REALSENSE_SERIALS
 
         try:
+            cfg = OmegaConf.load("collection/config/interactive_controller_cfg.yaml")
             i = 0
-            object_name = "Strawberry"  # TODO: make configurable
-            # Find a unique experiment directory
-            while os.path.exists(f"data/{object_name}/{object_name}_{i}"):
-                i += 1
-            experiment_dir = f"data/recordings/{object_name}_{i}"
-            os.makedirs(experiment_dir, exist_ok=True)
+            save_dir = cfg.save_dir
+            object_name = cfg.object_name  
+
+            # Find all existing Strawberry folders
+            existing_dirs = [d for d in os.listdir(save_dir) if d.startswith(object_name)]
+            if existing_dirs:
+                # Sort numerically
+                existing_dirs_sorted = sorted(existing_dirs, key=lambda x: int(x.split("_")[-1]))
+                latest_dir = existing_dirs_sorted[-1]
+                experiment_dir = os.path.join(save_dir, latest_dir)
+
+                # Check if a recording already exists in the latest folder
+                existing_files = [f for f in os.listdir(experiment_dir) if f.startswith("recording")]
+                if existing_files:
+                    # Create a new Strawberry folder since one recording already exists
+                    next_idx = int(latest_dir.split("_")[-1]) + 1
+                    experiment_dir = os.path.join(save_dir, f"{object_name}_{next_idx}")
+                    os.makedirs(experiment_dir, exist_ok=True)
+            else:
+                # If no folder exists, create the first one
+                experiment_dir = os.path.join(save_dir, f"{object_name}_{i}")
+                os.makedirs(experiment_dir, exist_ok=True)
             filename = os.path.join(experiment_dir, filename)
+
+            # Save recordings
             np.savez_compressed(filename, **self.recordings)
             print(f"Recordings saved to {filename}")
+            try:
+                if "force_logs" in self.recordings:
+                    timestamp = time.strftime("%Y%m%d_%H%M%S")
+                    base, _ = os.path.splitext(filename)
+                    print(" Saving force logs JSON...", base)
+                    json_path = f"{base}_force_logs_{timestamp}.json"
+
+                    with open(json_path, "w") as f:
+                        json.dump(self.recordings["force_logs"], f, indent=4, allow_nan=True)
+
+                    print(f" Force logs JSON saved beside npz → {json_path}")
+                else:
+                    print(" No force logs found, skipping JSON save.")
+            except Exception as e:
+                print(f" Error saving force logs JSON: {e}")
+
+
         except Exception as e:
             print(f"Error saving recordings: {e}")
 

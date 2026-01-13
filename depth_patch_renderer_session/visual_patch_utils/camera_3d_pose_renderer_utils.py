@@ -50,7 +50,7 @@ def parse_orbbec_pose(payload, CAMERA_TO_WORLD):
     return None, None
 
 
-def load_recon_poses(recon_path, recon_keys, camera_to_world_flag):
+def load_recon_poses(recon_path, recon_keys, camera_to_world):
     """
     poses_by_key[key][t] = (p, q, fitness, meta_dict)
     T = max frames
@@ -79,7 +79,7 @@ def load_recon_poses(recon_path, recon_keys, camera_to_world_flag):
                         fitness = float(info.get("fitness", float("nan")))
                     except Exception:
                         fitness = float("nan")
-                    p, q = parse_orbbec_pose(raw_pose, camera_to_world_flag)
+                    p, q = parse_orbbec_pose(raw_pose, camera_to_world)
 
                 elif isinstance(payload, dict):
                     # allow {"T":..., "fitness":..., ...}
@@ -89,10 +89,10 @@ def load_recon_poses(recon_path, recon_keys, camera_to_world_flag):
                             fitness = float(payload["fitness"])
                         except Exception:
                             fitness = float("nan")
-                    p, q = parse_orbbec_pose(payload, camera_to_world_flag)
+                    p, q = parse_orbbec_pose(payload, camera_to_world)
 
                 elif payload is not None:
-                    p, q = parse_orbbec_pose(payload, camera_to_world_flag)
+                    p, q = parse_orbbec_pose(payload, camera_to_world)
 
             except Exception as e:
                 logging.debug("Pose parse failed for key '%s' at frame %d: %s", k, i, e)

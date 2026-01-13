@@ -613,7 +613,7 @@ def main():
                 
                 if not os.path.isdir(extracted_folder_path):
                     # Store the full path (or relative path without extracted_ prefix)
-                    full_path = os.path.join(f'{root.split('/')[-1]}', f)
+                    full_path = os.path.join(f"{root.split('/')[-1]}", f)
                     file_names.append(full_path)
 
     # sort file names

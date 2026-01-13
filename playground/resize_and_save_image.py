@@ -22,8 +22,8 @@ def resize_and_save_image(input_path, output_path, size=(1920, 1080)):
     print(f"Resized image saved to {output_path}")
 if __name__ == "__main__":
     # Example usage
-    input_image_path = "/home/epon04yc/ontouch/robot_shortcuts/recordings/utn_cup_pick_and_place/recording_1749027975/rgb_frames/frame_0.png"
-    output_image_path = "/home/epon04yc/ontouch/robot_shortcuts/recordings/utn_cup_pick_and_place/recording_1749027975/rgb_frames/resized_image.png"
+    input_image_path = "/home/opid30up/ontouch/robot_shortcuts/recordings/utn_cup_pick_and_place/recording_1749027975/rgb_frames/frame_0.png"
+    output_image_path = "/home/opid30up/ontouch/robot_shortcuts/recordings/utn_cup_pick_and_place/recording_1749027975/rgb_frames/resized_image.png"
     
     # Resize and save the image
     resize_and_save_image(input_image_path, output_image_path, size=(1920, 1080))

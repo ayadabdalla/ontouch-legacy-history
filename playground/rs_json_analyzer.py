@@ -500,7 +500,7 @@ if __name__ == "__main__":
     )
     
     # Load dataset
-    dataset_path = "/home/epon04yc/ontouch/playground/utn_cup/scan_20250529_201711"
+    dataset_path = "/home/opid30up/ontouch/playground/utn_cup/scan_20250529_201711"
     reconstructor.load_dataset(dataset_path)
     
     # Analyze robot poses

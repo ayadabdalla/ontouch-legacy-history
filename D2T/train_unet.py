@@ -6,6 +6,13 @@ Train a Depth→Touch image model
 - Trains a small UNet to predict Digit RGB from depth input (1ch or 3ch Turbo).
 - Saves best checkpoint + sample predictions each epoch.
 
+Usage (example):
+  python train_depth2touch.py \
+    --base /home/opid30up/ontouch/data/recordings/pick_and_place/extracted_recording_1757674619 \
+    --outdir ./runs/depth2touch_demo \
+    --img-size 256 256 \
+    --batch-size 16 --epochs 50 --use-colormap --require-both-contact>
+
 Notes:
 - Set `--use-colormap` in config if your dataset returns Turbo 3ch inputs. Otherwise it uses 1ch depth.
 - image size 256 tested

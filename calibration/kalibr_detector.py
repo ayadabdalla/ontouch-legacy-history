@@ -421,11 +421,12 @@ class KalibrCalibrationSystem:
         # Initialize camera
         if self.args.camera == "orbbec":
             self.camera = OrbbecCamera()
+            # self.camera.initialize_stream(enable_sync=True)
         elif self.args.camera == "realsense":
             self.camera = RealSenseCamera()
         else:
             print(f"Unsupported camera type: {self.args.camera}. Defaulting to RealSense.")
-        self.camera = RealSenseCamera()  # Can be changed to OrbbecCamera()
+            self.camera = RealSenseCamera()  # Can be changed to OrbbecCamera()
         
         # Initialize target parameters
         target_params = {}
@@ -496,8 +497,9 @@ class KalibrCalibrationSystem:
 
         # increase contrast
         image = cv2.convertScaleAbs(image, alpha=3, beta=0)
-        cv2.imshow("Image", image)
-        cv2.waitKey(1)
+        if image is not None:
+            cv2.imshow("Image", image)
+            cv2.waitKey(1)
         if image is None:
             print("Error: Failed to retrieve image from camera stream")
             return 
@@ -545,7 +547,12 @@ class KalibrCalibrationSystem:
         timestamp = int(time.time() * 100)
         
         # Save data if enough time has passed
-        velocities = robot.call("get_joint_velocity")["joint_velocity"]
+        velocities = robot.call("get_joint_velocity")
+        if 'error' in velocities.keys():
+            print("Error getting joint velocities")
+            return
+        else:
+            velocities = velocities['joint_velocity']
         stopped = np.all(np.abs(velocities) < 0.02)
         # if timestamp - self.previous_timestamp >= 1:
         if stopped and timestamp - self.previous_timestamp >= 1:

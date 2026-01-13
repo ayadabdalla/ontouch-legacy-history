@@ -3,7 +3,7 @@ import sys
 import termios
 import tty
 
-robot = RPCClient("http://172.29.4.15:8079/RPC2")
+robot = RPCClient("http://10.42.0.175:9000/RPC2")
 
 def getch():
     """Get a single character from stdin without pressing Enter."""
@@ -17,9 +17,14 @@ def getch():
     return char
 # robot.call('set_gripper_width', 0.26)  # Close the gripper initially
 robot.call('set_gripper_width', 1)
-gripper_width = robot.call('get_gripper_width')['gripper_width']  # Get initial gripper width
-print(gripper_width)
-increment = 0.01  # Increment value
+try:
+    gripper_width = robot.call('get_gripper_width')['gripper_width']
+    print(gripper_width)
+    # gripper_width = gripper_width['gripper_width']  # Get initial gripper width
+except Exception as e:
+    print(f"exception:{gripper_width['error']}")
+    gripper_width = 1  # Default value if key is not found
+increment = 0.2  # Increment value
 
 print("Press '+' to increase gripper width, '-' to decrease, and 'q' to quit.")
 print("Press any key to start...")
@@ -29,13 +34,19 @@ while True:
     
     if char == '+':
         gripper_width += increment
-        robot.call('set_gripper_width', float(gripper_width))
-        print(f"Gripper width increased to: {gripper_width:.3f}")
+        try:
+            robot.call('set_gripper_width', float(gripper_width))
+            print(f"Gripper width increased to: {gripper_width:.3f}")
+        except Exception as e:
+            print(f"Error setting gripper width: {e}")
         
     elif char == '-':
         gripper_width = max(0.0, gripper_width - increment)  # Ensure width doesn't go below 0
-        robot.call('set_gripper_width', float(gripper_width))
-        print(f"Gripper width decreased to: {gripper_width:.3f}")
+        try:
+            robot.call('set_gripper_width', float(gripper_width))
+            print(f"Gripper width decreased to: {gripper_width:.3f}")
+        except Exception as e:
+            print(f"Error setting gripper width: {e}")
         
     elif char == 'q':
         print("Exiting...")

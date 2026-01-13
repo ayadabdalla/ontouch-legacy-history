@@ -232,7 +232,7 @@ def summarize_side(side_name, folder, cam_tag, far_clip_m=10.0):
             print(f"  {mx:.3f} m  —  {name}")
 
 # ========== main ==========
-base = "/home/epon04yc/ontouch/data/recordings/pick_and_place/extracted_recording_1757674619"
+base = "/home/opid30up/ontouch/data/recordings/pick_and_place/extracted_recording_1757674619"
 cam_folder    = str(Path(base) / "cam_renders")
 digit1_folder = str(Path(base) / "digit1_frames")  # RIGHT
 digit2_folder = str(Path(base) / "digit2_frames")  # LEFT
