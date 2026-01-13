@@ -4,8 +4,6 @@ import queue
 import signal
 import sys
 import threading
-from unittest import result
-# os.environ["OMP_NUM_THREADS"] = "1"
 import cv2
 import numpy as np
 from omegaconf import OmegaConf
@@ -36,7 +34,7 @@ from threeDPerception.Onlineo3d_viewer import ContinuousO3DViewer
 from threeDPerception.utils import make_o3d_intrinsics
 from threeDPerception.reference_index_picker import pick_reference_indices_on_geometry
 from sam.src.sam2_class import SAM2Segmentator
-from sam.src.sam3_class import SAM3DReconstructor # check with Abdullah about sam3 on 3 cameras
+from sam.src.sam3_class import SAM3DReconstructor
 
 # device libraries
 from digit_interface import Digit
@@ -72,12 +70,6 @@ class RobotInteractiveController:
             cfg: Preloaded OmegaConf configuration object
         """
         self.cfg = cfg
-        # Force controller / blocking mode
-        self.force_mode = False
-        self.force_windows_cleared = False
-        self._force_stop_requested = False
-
-
 
         # Feature toggles
         self.enable_3D_pose_tracker = self.cfg.enable_3D_pose_tracker
@@ -87,19 +79,14 @@ class RobotInteractiveController:
         self.enable_sam2 = self.cfg.enable_sam2
         self.enable_force_controller = self.cfg.enable_force_controller
         self.enable_reconstruction_viewer = self.cfg.enable_reconstruction_viewer
-        self.sam3d_reconstructors: Dict[str, SAM3DReconstructor] = {} 
-        # SAM3D per-frame state(for all cameras)
-        self.current_sam3d_outputs = {}
-        self.current_sam3d_valid = False  #check with Abdullah about sam3 on 3 cameras
 
         # Devices configurations
         self.robot_url = self.cfg.robot_url
         self.digit_serials = self.cfg.DIGIT_SERIALS
         self.camera_extrinsics: Dict[str, np.ndarray] = {}
-        self.current_frame_idx = 0
-        self.force_start_frame_idx = None
 
         # Algorithms and models
+        ## SAM2 segmentation
         self.sam2_model_cfg = self.cfg.sam2_cfg.model_cfg
         self.sam2_checkpoint = self.cfg.sam2_cfg.checkpoint
         self.sam2_segmentators: Dict[str, SAM2Segmentator] = {}
@@ -109,24 +96,30 @@ class RobotInteractiveController:
         self.sam2_prompt_points: Dict[str, List[Tuple[int, int]]] = {}
         self.masks: Dict[str, np.ndarray] = {}
         self.mask_centroid: Optional[Tuple[int, int]] = None
-
+        ## SAM3D reconstruction
+        self.sam3d_reconstructors: Dict[str, SAM3DReconstructor] = {} 
+        self.current_sam3d_outputs = {}
+        self.current_sam3d_valid = False  #check with Abdullah about sam3 on 3 cameras
+        ## Force controller
         self._force_queue = queue.Queue()
         self._force_thread = None
         self._force_running = False
         self.force_controller = None
-
+        self.force_mode = False
+        self.force_windows_cleared = False
+        self._force_stop_requested = False
+        self.force_start_frame_idx = None
+        ## 3D pose tracker
         self.gt_mesh_path = self.cfg.gt_mesh_path
         self.pose_reconstructors: Dict[str, OnlineObjectReconstructor] = {}
-        # TODO: add variable for sam3 on 3 cameras
         self.threed_object_poses: List[Dict[str, np.ndarray]] = []
         self.target_ref_indices: Optional[np.ndarray] = None
-
+        ## CoTracker session
         self.cotracker_device = (
             "cuda"
             if torch.cuda.is_available()
             else "mps" if torch.backends.mps.is_available() else "cpu"
         )
-        # self.cotracker_device = "cpu"
         self.cotracker_key_window = "Click points (ENTER=start, BACKSPACE=undo)"
         self.cotracker_checkpoint: str | None = None
         self.cotracker: CoTrackerSession | None = None
@@ -134,7 +127,7 @@ class RobotInteractiveController:
         self.display_image_tracker: Optional[np.ndarray] = None
         self.co_tracker_tracker_active: bool = False
         self.object_observation_keypoints: List[List[Tuple[int, int]]] = []
-
+        ## RoMa session for A/B matching
         self.roma: RoMaSession | None = None
         self.roma_imgA_src: Optional[str] = None
         self.roma_imgB_src: Optional[str] = None
@@ -150,6 +143,7 @@ class RobotInteractiveController:
         self.orbbec_camera: Optional[OrbbecCamera] = None
 
         # State variables
+        self.current_frame_idx = 0
         self.current_depth_data: Optional[np.ndarray] = None
         self.gripper_state: bool = True
         self.running: bool = False
@@ -321,23 +315,21 @@ class RobotInteractiveController:
             else:
                 self.viewer = None
 
-            # Initialize 3D object pose tracker for each camera
+            # Initialize 3D pose trackers
             if self.enable_3D_pose_tracker:
                 print("Initializing 3D pose trackers for all cameras...")
-                
                 # Get list of all cameras
                 cam_list = []
                 if self.enable_orbbec:
                     cam_list.append("orbbec")
                 if self.enable_realsense:
                     cam_list.extend(self.realsense_cameras.keys())
-                
                 # Create a pose reconstructor for each camera
                 for cam in cam_list:
                     # Load a separate CAD model instance for each camera to avoid shared state issues
                     gt_mesh = o3d.io.read_triangle_mesh(self.gt_mesh_path)
                     vertices = np.asarray(gt_mesh.vertices)
-                    vertices /= 1000.0  # Convert from mm to meters
+                    vertices /= 1000.0  # TODO:: hardcoded, asuming mm, Convert from mm to meters
                     # vertices *= 0.2     # Scale down to 20% of original size
                     gt_mesh.vertices = o3d.utility.Vector3dVector(vertices)
                     gt_mesh.compute_vertex_normals()
@@ -355,7 +347,6 @@ class RobotInteractiveController:
                     )
                     # Get the camera-to-robot transformation
                     cam2robot = self.camera_extrinsics[cam]
-                    
                     # Instantiate the pose tracker for this camera
                     # Only the first camera gets the viewer to avoid multiple viewer instances
                     self.pose_reconstructors[cam] = OnlineObjectReconstructor(
@@ -368,6 +359,7 @@ class RobotInteractiveController:
                 
                 print(f"Initialized {len(self.pose_reconstructors)} pose trackers successfully")
 
+            # Initialize force controller
             from sparsh.scripts.digit_force_estimation import (
                 demo,
             )  # Initialize sparsh-based force controller
@@ -388,13 +380,7 @@ class RobotInteractiveController:
                 click_window_title=self.cotracker_key_window,
             )
 
-            # Pairwise RoMa matcher (for static A/B matching)
-            # self.roma = RoMaSession(
-            #     device=(
-            #         "cuda"
-            #         if torch.cuda.is_available()
-            #         else "mps" if torch.backends.mps.is_available() else "cpu"
-            #     ),
+            # Initialize RoMa (for static A/B matching)
             self.roma = RoMaSession(
             device=(
                     "cuda"
@@ -407,7 +393,8 @@ class RobotInteractiveController:
                 certainty_threshold=self.roma_certainty_thresh,
                 click_window_title_A="RoMa: Click points in A (Enter=done, q/Esc=cancel)",
             )
-        # check with Abdullah about sam3 on 3 cameras
+
+            # Initialize SAM3D reconstructors
             for cam in cam_list:
                 cam_int = self.cfg.CAMERA_INTRINSICS[cam]
                 width, height = self.cfg.CAMERA_RESOLUTIONS[cam]
@@ -419,7 +406,7 @@ class RobotInteractiveController:
                     width,
                     height,
                 )
-                if cam == "orbbec":
+                if cam == "orbbec": #TODO:: currently using only orbbec for sam3d reconstruction
                     self.sam3d_reconstructors[cam] = SAM3DReconstructor(
                         pipeline_cfg_path=self.cfg.sam3_cfg.sam3d_pipeline_cfg,
                         camera_name=cam,
@@ -470,8 +457,7 @@ class RobotInteractiveController:
 
         try:
             while self.running:
-
-                #      FORCE MODE: block normal loop while force is running
+                # FORCE MODE: block normal loop while force is running
                 if self.force_mode:
 
                     if not self.force_windows_cleared:
@@ -486,7 +472,7 @@ class RobotInteractiveController:
                             "rs_D435" if "rs_D435" in self.camera_images else
                             "orbbec"  if "orbbec"  in self.camera_images else
                             None
-                        )
+                        ) # TODO:: doesn't include d405
 
                         if cam is not None and cam in self.camera_images:
                             img = self.camera_images[cam]
@@ -539,7 +525,6 @@ class RobotInteractiveController:
         finally:
             self.cleanup()
 
-
     def _process_all_frames(self):
         """Process frames from all active cameras."""
         # Process Orbbec camera
@@ -551,7 +536,6 @@ class RobotInteractiveController:
                 self.camera_images["orbbec"] = color_image
                 self.camera_depth_data["orbbec"] = depth_data
                 self.camera_depth_data_scale["orbbec"] = orbbec_scale if orbbec_scale is not None else 1000.0
-                # self.camera_depth_data_scale["orbbec"] = 1000.0
                 self.camera_frame_timestamps["orbbec"] = time.time()
 
                 # Update main display if Orbbec is active camera
@@ -677,26 +661,16 @@ class RobotInteractiveController:
                     camera_name=cam,
                 )
             self.threed_object_poses.append(reconstructor_dict) # store poses per frame
-
-        # Store current frame pose data for easy access across all views
         self.current_frame_poses = reconstructor_dict
-#------------- check with Abdullah----------
 
-
-
-        # self.sam3d_reconstructors[cam],ts,current_trajectory_length=sam3d_process.get('latest_output')
-
-
-
-        # Stores SAM3D outputs for each camera
+        # updates SAM3D outputs for orbbec camera (currently only one sam3dreconstructor is initialized)
         if self.enable_sam2 and hasattr(self, "sam3d_reconstructors"):
             for cam, sam3d in self.sam3d_reconstructors.items():
                 # Required inputs for inference
                 rgb = self.camera_images.get(cam)
                 mask = self.masks.get(cam)
                 depth = self.camera_depth_data.get(cam)
-                # depth_scale = self.camera_depth_data_scale.get(cam, 1000.0)
-                depth_scale  = 1000
+                orbbec_depth_scale  = 1000 # TODO:: this is hardcoded assuming depth in mm for orbbec
 
                 if rgb is None or mask is None:
                     continue
@@ -706,15 +680,9 @@ class RobotInteractiveController:
                         color=rgb,
                         mask=mask,
                         depth=depth,
-                        depth_scale= depth_scale,
+                        depth_scale= orbbec_depth_scale,
             
                     )
-
-                    # Optional: store per-frame outputs
-                    # if self.enable_recording:
-                    #     self.recordings["sam3d_outputs"].append({
-                    #         cam: sam3d_out
-                    #     })
                     self.current_sam3d_outputs[cam] = sam3d_out
                     self.current_sam3d_valid = True
 
@@ -1115,7 +1083,6 @@ class RobotInteractiveController:
             self.recordings["robot_poses"].append(
                 self.robot.call("get_pose_matrix")["pose_matrix"]
             )
-
             self.recordings["robot_joint_states"].append(
                 self.robot.call("get_joint_position")["joint_positions"]
             )
@@ -1137,7 +1104,7 @@ class RobotInteractiveController:
             else:
                 self.recordings["segmentation_masks"].append(None)
                 self.recordings["segmentation_points"].append(None)
-#------------ check with Abdullah----------            # Record SAM3D outputs
+            # Record SAM3D outputs
             if self.current_sam3d_valid:
                 self.recordings["sam3d_outputs"].append(
                     dict(self.current_sam3d_outputs)
@@ -1345,7 +1312,7 @@ class RobotInteractiveController:
             )
 
             if self.active_camera == "orbbec":
-                scale = 1000.0  # Orbbec depth is in mm
+                scale = 1000.0  # TODO:: this is hardcoded, given Orbbec depth is in mm
             elif self.active_camera == "rs_D435" or self.active_camera == "rs_D405":
                 scale = 1 / self.camera_depth_data_scale.get(self.active_camera, 1 / 1000.0)
             print(f"Using scale: {scale} for camera: {self.active_camera}")
@@ -1409,8 +1376,6 @@ class RobotInteractiveController:
 
         # Hand the full result back to the main loop (we only use it as a signal)
         self._force_queue.put(result)
-        # self._force_running = False
-
 
     def _handle_keyboard_input(self, key: int) -> bool:
         """Handle keyboard input for robot control. Returns True to continue, False to quit."""
@@ -1801,7 +1766,7 @@ class RobotInteractiveController:
                 )
 
                 if self.active_camera == "orbbec":
-                    scale = 1000.0  # Orbbec depth is in mm
+                    scale = 1000.0  #TODO:: hardcoded, assuming Orbbec depth is in mm
                 elif self.active_camera == "rs_D435" or self.active_camera == "rs_D405":
                     scale = 1 / self.camera_depth_data_scale.get(self.active_camera, 1 / 1000.0)
 
@@ -1925,7 +1890,7 @@ class RobotInteractiveController:
                 # Check if a recording already exists in the latest folder
                 existing_files = [f for f in os.listdir(experiment_dir) if f.startswith("recording")]
                 if existing_files:
-                    # Create a new Strawberry folder since one recording already exists
+                    # Create a new object folder since one recording already exists
                     next_idx = int(latest_dir.split("_")[-1]) + 1
                     experiment_dir = os.path.join(save_dir, f"{object_name}_{next_idx}")
                     os.makedirs(experiment_dir, exist_ok=True)

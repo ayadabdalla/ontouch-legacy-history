@@ -22,7 +22,6 @@ class RealSenseCamera(CameraInterface):
             rs.pipeline: The initialized pipeline.
         """
         ctx = rs.context()
-       
         connected_devices = ctx.query_devices()
         
         if not connected_devices:
@@ -45,19 +44,9 @@ class RealSenseCamera(CameraInterface):
         self.pipeline = rs.pipeline()
         config = rs.config()
         config.enable_device(serial_number)
-        
 
         config.enable_stream(rs.stream.color, cfg.width, cfg.height, rs.format.bgr8, cfg.fps)
         config.enable_stream(rs.stream.depth, cfg.width, cfg.height, rs.format.z16, cfg.fps)
-
-        # increase exposure and gain for better image quality
-        # if expose:
-        #     color_sensor = selected_device.first_color_sensor()
-        #     if color_sensor:
-        #         color_sensor.set_option(rs.option.exposure, 400)
-        #         color_sensor.set_option(rs.option.gain, 16)
-        #     else:            
-        #         print("No color sensor found on the device. Using default settings.")
 
         if expose:
             sensors = selected_device.query_sensors()
@@ -83,7 +72,6 @@ class RealSenseCamera(CameraInterface):
                     print(f"Failed to set exposure/gain: {e}")
             else:
                 print("No color sensor found on the device. Using default exposure settings.")
-
 
         profile = self.pipeline.start(config)
         

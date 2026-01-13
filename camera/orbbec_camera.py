@@ -25,15 +25,12 @@ class OrbbecCamera(CameraInterface):
         }
 
     def initialize_stream(self, serial_number=None,enable_sync: bool = True, cfg=None,expose=False):
-        # self.camera.initialize_stream(serial_number=self.args.serial, cfg=self.args, expose=self.args.exposure)
-
         """Initialize streams, cache depth scale and alignment filter."""
         config = Config()
         self.pipeline = Pipeline()
 
         # color stream setup
         profiles = self.pipeline.get_stream_profile_list(OBSensorType.COLOR_SENSOR)
-
         color_profile = profiles.get_default_video_stream_profile()
 
 
@@ -121,21 +118,15 @@ class OrbbecCamera(CameraInterface):
         d = aligned.get_depth_frame()
         if c is None or d is None:
             return None, None, None
-        # depth_scale = 1000 # TODO::get from device if possible, currently api returns the value 1
-        depth_scale = d.get_depth_scale()
-        # print(f"Orbbec depth scale: {depth_scale}")
+        depth_scale = d.get_depth_scale()# TODO:: currently api returns the value 1 (it assumes we want the depth output in mm)
 
         # color conversion
         color = frame_to_bgr_image(c)
 
         # raw depth buffer to float32 and scale
         h, w = d.get_height(), d.get_width()
-        # print(f"Depth frame size: ({w}x{h})")
         depth_raw = np.frombuffer(d.get_data(), dtype=np.uint16).reshape((h, w))
         depth = depth_raw.astype(np.float32) * depth_scale
-        # breakpoint()
-        # cv2.imshow("Orbbec Aligned Depth Frame.png", (depth / np.max(depth) * 255).astype(np.uint8))
-        # print(depth)
 
         # threshold out-of-range
         depth = np.where(

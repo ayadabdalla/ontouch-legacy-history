@@ -502,10 +502,10 @@ def main():
     
     # Add cameras with their extrinsics
     extrinsic_paths = {
-        "realsense_d435": "/home/opid30up/ontouch/calibration/data/realsense_opposite/robotbase_camera_transform_realsense_opposite_fr4.npy",
-        "realsense_d405": "/home/opid30up/ontouch/calibration/data/realsense/robotbase_camera_transform_realsense_fr4.npy",
-        "orbbec": "/home/opid30up/ontouch/calibration/data/orbbec/robotbase_camera_transform_orbbec_fr4.npy"
-    }
+        "realsense_d435": "/home/epon04yc/ontouch/calibration/data/realsense_opposite/robotbase_camera_transform_realsense_opposite_fr4.npy",
+        "realsense_d405": "/home/epon04yc/ontouch/calibration/data/realsense/robotbase_camera_transform_realsense_fr4.npy",
+        "orbbec": "/home/epon04yc/ontouch/calibration/data/orbbec/robotbase_camera_transform_orbbec_fr4.npy"
+    } #TODO:: use cfg file
     
     system.add_camera("realsense_d435", RealSenseCameraWrapper("244222071045"), 
                      extrinsic_paths["realsense_d435"])

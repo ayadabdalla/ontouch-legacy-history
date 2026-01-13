@@ -3,6 +3,9 @@ from depth_patch_renderer_session.visual_patch_utils.math_renderer_utils import 
 import logging
 
 def parse_orbbec_pose(payload, CAMERA_TO_WORLD):
+    """
+    if camera to world is none, assume input is already in world frame
+    """
     val = payload
     if isinstance(val, (list, tuple)) or (isinstance(val, np.ndarray) and val.dtype == object):
         if len(val) == 2:
@@ -65,72 +68,6 @@ def parse_orbbec_pose(payload, CAMERA_TO_WORLD):
 
     return None, None
 
-
-# def load_recon_poses(recon_path, recon_keys, camera_to_world_flag):
-#     """
-#     poses_by_key[key][t] = (p, q, fitness, meta_dict)
-#     T = max frames
-#     """
-#     poses_by_key = {k: [] for k in recon_keys}
-#     try:
-#         recon = np.load(recon_path, allow_pickle=True)
-#         n = len(recon)
-#     except Exception as e:
-#         logging.warning("Failed to load reconstructor poses: %s", e)
-#         return poses_by_key, 0
-    
-#     sam_dict = recon.item()  # frame → output
-
-#     max_frame = max(int(k) for k in sam_dict.keys())
-
-
-#     for i in range(n):
-#         entry = recon[i]
-#         for k in recon_keys:
-#             p = q = None
-#             fitness = float("nan")
-#             meta = {}
-#             payload = entry.get(k, None) if isinstance(entry, dict) else None
-#             try:
-#                 # expected: [T_4x4, {fitness:..., success:..., ...}]
-#                 if isinstance(payload, (list, tuple)) and len(payload) == 2 and isinstance(payload[1], dict):
-#                     raw_pose, info = payload
-#                     meta = dict(info)
-#                     try:
-#                         fitness = float(info.get("fitness", float("nan")))
-#                     except Exception:
-#                         fitness = float("nan")
-#                     p, q = parse_orbbec_pose(raw_pose, camera_to_world_flag)
-
-#                 elif isinstance(payload, dict):
-#                     # allow {"T":..., "fitness":..., ...}
-#                     meta = {kk: vv for kk, vv in payload.items() if kk not in ("T", "pose", "pos", "quat")}
-#                     if "fitness" in payload:
-#                         try:
-#                             fitness = float(payload["fitness"])
-#                         except Exception:
-#                             fitness = float("nan")
-#                     p, q = parse_orbbec_pose(payload, camera_to_world_flag)
-
-#                 elif payload is not None:
-#                     p, q = parse_orbbec_pose(payload, camera_to_world_flag)
-
-#             except Exception as e:
-#                 logging.debug("Pose parse failed for key '%s' at frame %d: %s", k, i, e)
-
-#             poses_by_key[k].append((p, q, fitness, meta))
-
-#     T = max((len(v) for v in poses_by_key.values()), default=0)
-
-#     # optional sanity
-#     for k, seq in poses_by_key.items():
-#         valid = [pqfm for pqfm in seq if pqfm[0] is not None]
-#         if len(valid) >= 2:
-#             diffs = [np.linalg.norm(valid[i][0] - valid[i-1][0]) for i in range(1, len(valid))]
-#             if np.max(diffs) < 1e-6:
-#                 logging.warning("Poses for '%s' appear constant (max Δpos < 1e-6).", k)
-#     logging.info("Loaded recon keys: %s (frames %d)", list(poses_by_key.keys()), T)
-#     return poses_by_key, T
 
 def load_recon_poses(recon_path, recon_keys, camera_to_world_flag):
     """

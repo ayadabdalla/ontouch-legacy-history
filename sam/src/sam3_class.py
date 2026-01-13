@@ -1,4 +1,3 @@
-#------------- check with ABdullah----------
 import os
 import time
 from typing import Dict, Any, Optional
@@ -102,56 +101,6 @@ class SAM3DReconstructor:
 
         return T
 
-# check with Abdullah
-    # API just like in object reconstructor class
-
-    #  def update(
-    #     self,
-    #     rgb: np.ndarray,
-    #     mask: np.ndarray,
-    #     *,
-    #     force_update: bool = True,
-    # ) -> Dict[str, Any]:
-    #     """
-    #     Run SAM3D inference on a single frame.
-
-    #     Args:
-    #         rgb: HxWx3 RGB image (uint8 or float)
-    #         mask: HxW binary or grayscale mask
-    #         force_update: kept for API compatibility (unused)
-
-    #     Returns:
-    #         Full SAM3D output dictionary
-    #     """
-    #     # t0 = time.time()
-    #     # Validate & preprocess
-    #     self._validate_inputs(rgb, mask)
-    #     mask_bin = self._to_binary_mask(mask) #optional as sam3D already does this
-
-    #     # Run SAM3D
-    #     sam_out: Dict[str, Any] = self.sam3d(
-    #         image=rgb,
-    #         mask=mask_bin,
-    #     )
-    #     # quat = sam_out["rotation"]        # (4,)
-    #     # trans = sam_out["translation"]    # (3,)
-
-    #     # T = self.quat_t_to_homogeneous(quat, trans)
-    #     # # sam_out["T_object_camera"] = T  # (4,4) homogeneous transform   
-    #     # if self.T_robot_camera is not None:
-    #     #     T_object_robot = self.T_robot_camera @ T
-    #     #     sam_out["T_object_robot"] = T_object_robot
-
-    #     # # Attach timing metadata (non-invasive)
-    #     # sam_out["_meta"] = {
-    #     #     "camera": self.camera_name,
-    #     #     "processing_time": time.time() - t0,
-    #     #     "timestamp": time.time(),
-    #     # }
-
-    #     self.last_output = sam_out
-    #     # self.last_update_t = time.time()
-    #     return sam_out
     def update(
         self,
         *,
