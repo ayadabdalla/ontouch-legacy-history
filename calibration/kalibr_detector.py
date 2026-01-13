@@ -497,8 +497,9 @@ class KalibrCalibrationSystem:
 
         # increase contrast
         image = cv2.convertScaleAbs(image, alpha=3, beta=0)
-        cv2.imshow("Image", image)
-        cv2.waitKey(1)
+        if image is not None:
+            cv2.imshow("Image", image)
+            cv2.waitKey(1)
         if image is None:
             print("Error: Failed to retrieve image from camera stream")
             return 

@@ -88,9 +88,17 @@ def _contact_indices(depth_paths: List[str], contact_max_m: float, far_clip_m: f
             idxs.append(i)
     return idxs
 
-def get_data_paths_from_base(base: str) -> Tuple[str, str, str]:
+def get_data_paths_from_inController_collection(base_directory_address: str) -> List[str]:
+    """
+    Docstring for get_data_paths_from_base
+    This function assumes that the data are organized in a specific directory structure, as in the interactive_controller collection recordings.
+    :param base_directory_address: root of collection recording
+    :type base_directory_address: str
+    :return: list of data paths, that contain the extracted recordings iterations specified by the root of the recording collection
+    :rtype: List[str]
+    """
     file_names = []
-    for root, dirs, files in os.walk(base):
+    for root, dirs, files in os.walk(base_directory_address):
         for f in files:
             if f.endswith('.npz') and not f.startswith('manifest'): #manifest is a name artifact from the depth patch rendering script
                 # Check if there's a corresponding extracted_ folder
@@ -120,8 +128,8 @@ class DepthToTouchDataset(Dataset):
 
     def __init__(
         self,
-        base: str | Sequence[str],
-        cam_folder: Optional[str] = None,
+        base_directory_address: str | Sequence[str],
+        depth_patch_renders_folder: Optional[str] = None,
         digit1_folder: Optional[str] = None,  # RIGHT
         digit2_folder: Optional[str] = None,  # LEFT
         contact_max_m: float = 0.04,
@@ -138,12 +146,12 @@ class DepthToTouchDataset(Dataset):
         super().__init__()
 
         # Normalize base(s) to a list
-        if isinstance(base, (str, Path)):
-            bases = get_data_paths_from_base(str(base))
+        if isinstance(base_directory_address, (str, Path)):
+            base_addresses = get_data_paths_from_inController_collection(str(base_directory_address))
         else:
-            bases = []
-            for b in base:
-                bases.extend(get_data_paths_from_base(str(b)))
+            base_addresses = []
+            for b in base_directory_address:
+                base_addresses.extend(get_data_paths_from_inController_collection(str(b)))
         self.contact_max_m = float(contact_max_m)
         self.far_clip_m = float(far_clip_m)
         self.side = side
@@ -167,14 +175,14 @@ class DepthToTouchDataset(Dataset):
         self.manifest_paths = []
         self.iteration_sizes = {}  # number of samples per base per sensor side
         # ---- Iterate over all bases ----
-        for j,base_path in enumerate(bases):
+        for j,base_path in enumerate(base_addresses): # TODO: handle multiple directiry structures
             print(f"[dataset] found data folder: {base_path}")
-            cam_dir    = cam_folder    or str(Path(base_path) / "cam_renders")
+            contact_depth_patches_dir    = depth_patch_renders_folder    or str(Path(base_path) / "cam_renders")
             digit1_dir = digit1_folder or str(Path(base_path) / "digit1_frames")
             digit2_dir = digit2_folder or str(Path(base_path) / "digit2_frames")
 
             # Load manifest (optional)
-            manifest_path = Path(cam_dir) / "manifest.npz"
+            manifest_path = Path(contact_depth_patches_dir) / "manifest.npz"
             if manifest_path.exists():
                 self.manifest_paths.append(str(manifest_path))
                 manifest = np.load(manifest_path,allow_pickle=True)
@@ -185,8 +193,8 @@ class DepthToTouchDataset(Dataset):
                 print(f"[dataset] no manifest found at {manifest_path}")
 
             # Gather files
-            left_depth_paths  = list_depth_files(cam_dir,  "cam_left")
-            right_depth_paths = list_depth_files(cam_dir,  "cam_right")
+            left_depth_paths  = list_depth_files(contact_depth_patches_dir,  "cam_left")
+            right_depth_paths = list_depth_files(contact_depth_patches_dir,  "cam_right")
             digit2_paths = sorted(glob(os.path.join(digit2_dir, "*")))
             digit1_paths = sorted(glob(os.path.join(digit1_dir, "*")))
 
@@ -385,7 +393,7 @@ class DepthToTouchDataset(Dataset):
 if __name__ == "__main__":
     base = "/mnt/dataset_drive/ayad/data/recordings/soft_strawberries"
     ds = DepthToTouchDataset(
-        base=base,
+        base_directory_address=base,
         contact_max_m=0.04,
         far_clip_m=10.0,
         side="both",

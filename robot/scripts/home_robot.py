@@ -1,29 +1,44 @@
 import logging
-import rcsss
-from rcsss._core.hw import FR3Config, IKController
-from rcsss.control.fr3_desk import FCI, Desk
-from rcsss.control.utils import load_creds_fr3_desk
-from rcsss.envs.base import RobotInstance
-from rcsss.envs.factories import get_urdf_path
+import sys
+import os
+
+# Add parent directory to path to import clients
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../../'))
+from clients.rpc_client import RPCClient
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
-ROBOT_IP = "192.168.104.1"
-ROBOT_INSTANCE = RobotInstance.HARDWARE
+# Set up logging to output to console
+console_handler = logging.StreamHandler(sys.stdout)
+console_handler.setLevel(logging.INFO)
+formatter = logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+console_handler.setFormatter(formatter)
+logger.addHandler(console_handler)
+
+ROBOT_URL = "http://10.42.0.175:9000/RPC2"
 
 def main():
-    user, pw = load_creds_fr3_desk()
-    resource_manger = FCI(Desk(ROBOT_IP, user, pw), unlock=False, lock_when_done=False, guiding_mode_when_done=False)
-    with resource_manger:
-        urdf_path = get_urdf_path(urdf_path=None, allow_none_if_not_found=False) #get urdf from site packages if not provided
-        ik = rcsss.common.IK(urdf_path)
-        robot = rcsss.hw.FR3(ROBOT_IP, ik)
-        robot_cfg = FR3Config()
-        robot_cfg.controller = IKController.robotics_library
-        robot_cfg.tcp_offset = rcsss.common.Pose(rcsss.common.FrankaHandTCPOffset()) * rcsss.common.Pose(translation=[0, 0, 0])
-        robot.set_parameters(robot_cfg)
-        robot.move_home()
+    logger.info("Connecting to robot via RPC...")
+    robot = RPCClient(ROBOT_URL)
+    
+    try:
+        result = robot.call("automatic_error_recovery")
+        logger.info("Sending robot to home position...")
+        result = robot.call("home_robot")
+        logger.info(f"Result: {result}")
+        logger.info("Robot successfully moved to home position!")
+        
+    except Exception as e:
+        logger.error(f"Error homing robot: {e}")
+        result = robot.call("automatic_error_recovery")
+        logger.info(f"Result of error recovery: {result}")
+        result = robot.call("home_robot")
+        logger.info(f"Result after recovery: {result}")
+        raise
+    finally:
+        robot.close()
+        logger.info("Connection closed.")
 
 if __name__ == "__main__":
     main()
