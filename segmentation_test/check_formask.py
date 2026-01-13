@@ -3,7 +3,7 @@ import cv2
 import numpy as np
 import torch
 from omegaconf import OmegaConf
-from notebook.inference import Inference, load_single_mask
+from notebook.inference import Inference
 import open3d as o3d
 from scipy.spatial.transform import Rotation as R
 
@@ -78,13 +78,14 @@ def quat_trans_to_matrix_scipy(q, t):
     return T
 
 
-# ---- NEW: container for all frames ----
+
 all_frames = {}
 
 # MAIN LOOP
 for idx, fname in enumerate(rgb_files):
     if idx <= 5:
         continue
+    
 
     frame_id = os.path.splitext(fname)[0]
     
