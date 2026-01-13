@@ -269,7 +269,7 @@ def run_epoch(
 
 # Update the main function to include wandb logging
 def main():
-    args = OmegaConf.load("imagine2touch_session/cfg/train_unet.yaml")
+    args = OmegaConf.load("D2T/cfg/train_unet.yaml")
     set_seed(args.seed)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")

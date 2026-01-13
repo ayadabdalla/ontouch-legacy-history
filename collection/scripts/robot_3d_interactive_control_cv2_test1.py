@@ -1434,7 +1434,8 @@ class RobotInteractiveController:
             current_pose = np.array(self.robot.call("get_pose_matrix")["pose_matrix"])
             current_translation = current_pose[:3, 3].copy()
             rotation = current_pose[:3, :3]
-            current_rotation = R.from_matrix(rotation).as_euler("xyz", degrees=False)
+            # current_rotation = R.from_matrix(rotation).as_euler("xyz", degrees=False)
+            current_rotation = rotation
 
             # ------- Step size adjustment hotkeys -------
             # sensible bounds (edit to taste)
