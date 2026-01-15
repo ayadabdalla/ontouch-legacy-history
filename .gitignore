@@ -18,3 +18,4 @@ data/
 *.code-workspace
 fr3/
 wandb/
+evaluation/static_grasping/README.md

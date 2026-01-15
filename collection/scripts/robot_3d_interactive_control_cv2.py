@@ -34,7 +34,7 @@ from threeDPerception.Onlineo3d_viewer import ContinuousO3DViewer
 from threeDPerception.utils import make_o3d_intrinsics
 from threeDPerception.reference_index_picker import pick_reference_indices_on_geometry
 from sam.src.sam2_class import SAM2Segmentator
-from sam.src.sam3_class import SAM3DReconstructor
+from sam.src.sam3d_class import SAM3DReconstructor
 
 # device libraries
 from digit_interface import Digit
