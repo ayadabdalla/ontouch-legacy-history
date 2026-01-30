@@ -17,6 +17,7 @@ import random
 from pathlib import Path
 from typing import Tuple
 import numpy as np
+from datetime import datetime
 
 import wandb
 from tqdm import tqdm  # Add tqdm for progress bars
@@ -263,11 +264,12 @@ def run_epoch(
 
 # Update the main function to include wandb logging
 def main():
-    args = OmegaConf.load("imagine2touch_session/cfg/train_unet.yaml")
+    args = OmegaConf.load("D2T/cfg/train_unet.yaml")
     set_seed(args.seed)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    outdir = Path(args.outdir)
+    run_id = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    outdir = Path(args.outdir) / run_id
     ensure_dir(outdir)
     # Save config
     with open(outdir / "hparams.json", "w") as f:
@@ -283,7 +285,7 @@ def main():
 
     # Build dataset
     ds_full = DepthToTouchDataset(
-        base=args.base,
+        base_directory_address=args.base,
         contact_max_m=args.contact_max_m,
         far_clip_m=args.far_clip_m,
         side=args.side,

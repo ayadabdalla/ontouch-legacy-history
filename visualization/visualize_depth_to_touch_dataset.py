@@ -137,7 +137,7 @@ def online_view(ds: DepthToTouchDataset, max_show: int = 24) -> None:
 def main():
     args = OmegaConf.load("conf/data_visualizer.yaml")
     ds = DepthToTouchDataset(
-        base=args.base,
+        base_directory_address=args.base,
         contact_max_m=args.contact_max_m,
         far_clip_m=args.far_clip_m,
         side=args.side,

@@ -84,41 +84,34 @@ def load_recon_poses(recon_path, recon_keys, camera_to_world_flag):
         logging.warning("Failed to load reconstructor poses: %s", e)
         return poses_by_key, 0
 
-    # SAM3D output is stored as a dict: frame_index -> output
-    try:
-        sam_dict = recon.item()
-    except Exception:
-        logging.warning("Recon file is not a SAM3D dict.")
+    # -------------------------------------------------
+    # NEW FORMAT:
+    # recon[t] = { camera_name : sam3d_output_or_None }
+    # -------------------------------------------------
+    if not isinstance(recon, (list, np.ndarray)):
+        logging.warning("Recon file is not a frame list.")
         return poses_by_key, 0
 
-    # ---- convert frame keys to int safely ----
-    frame_map = {}
-    for k, v in sam_dict.items():
-        try:
-            frame_map[int(k)] = v
-        except Exception:
-            continue
+    T = len(recon)
 
-    if not frame_map:
-        logging.warning("No valid SAM3D frames found.")
-        return poses_by_key, 0
-
-    max_frame = max(frame_map.keys())
-
-    # ---- build dense timeline with None for missing frames ----
-    for t in range(max_frame + 1):
-        entry = frame_map.get(t, None)
+    for t in range(T):
+        frame_entry = recon[t]
 
         for key in recon_keys:
-            # defaults: NO POSE for this frame
+            # defaults: NO POSE
             p = None
             q = None
             fitness = float("nan")
-            meta = {"success":True}
+            meta = {"success": False}
 
-            # SAM3D pose exists for this frame
-            if entry is not None and isinstance(entry, dict):
-                if "pose_matrix" in entry:
+            if (
+                isinstance(frame_entry, dict)
+                and key in frame_entry
+                and frame_entry[key] is not None
+            ):
+                entry = frame_entry[key]
+
+                if isinstance(entry, dict) and "pose_matrix" in entry:
                     payload = {
                         "T": entry["pose_matrix"],
                         "fitness": 1.0,
@@ -133,8 +126,6 @@ def load_recon_poses(recon_path, recon_keys, camera_to_world_flag):
 
             poses_by_key[key].append((p, q, fitness, meta))
 
-    T = max((len(v) for v in poses_by_key.values()), default=0)
-
     logging.info(
         "Loaded SAM3D recon poses (frames=%d, keys=%s)",
         T,
@@ -142,6 +133,7 @@ def load_recon_poses(recon_path, recon_keys, camera_to_world_flag):
     )
 
     return poses_by_key, T
+
 
 
 def series_is_fully_valid(series):
@@ -156,9 +148,11 @@ def best_pose_by_fitness(poses_by_key, keys, t):
         p, q, f, meta = seq[t]
         if p is None or q is None: continue
         score = f if np.isfinite(f) else -np.inf
+        best = (k, p, q, f, meta)
+        print(f"Considering key={k} at frame {t} with fitness={f} (best so far={best_fit})")
         # tie-breaker: prefer success=True on equal fitness
-        succ = bool(meta.get("success", False))
-        if score > best_fit or (score == best_fit and succ and not bool(best[4].get("success", False))):
-            best = (k, p, q, f, meta)
-            best_fit = score
+        # succ = bool(meta.get("success", False))
+        # if score > best_fit or (score == best_fit and succ and not bool(best[4].get("success", False))):
+        #     best = (k, p, q, f, meta)
+        #     best_fit = score
     return best
