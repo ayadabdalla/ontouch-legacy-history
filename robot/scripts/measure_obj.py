@@ -60,6 +60,6 @@ if __name__ == "__main__":
     if len(sys.argv) > 1:
         obj_file = sys.argv[1]
     else:
-        obj_file = "/home/epon04yc/phantom-touch/data/fr3_simple_pick_up_digit_hand_wsensor/assets/digit_gripper/digit_sensor_hand_1_0.obj"
+        obj_file = "/mnt/dataset_drive/ayad/data/recordings/sam3d_test/strawberry_trial_two_mesh.obj"
     
     measure_obj(obj_file)

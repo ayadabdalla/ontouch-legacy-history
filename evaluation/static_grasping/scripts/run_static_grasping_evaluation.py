@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Complete Perception-to-Control Pipeline for Static Grasping Evaluation
+Complete staticGraspingEvaluation Pipeline for Static Grasping Evaluation
 
 This script implements a 6-stage pipeline:
 1. RGB+Depth capture from Orbbec camera with SAM3 segmentation
@@ -26,7 +26,7 @@ import open3d as o3d
 from scipy.spatial.transform import Rotation as R
 
 # Add repository paths
-sys.path.insert(0, '/home/epon04yc/phantom-touch/src')
+sys.path.insert(0, '/home/epon04yc/phantom-touch/phantomtouch')
 sys.path.insert(0, '/home/epon04yc/ontouch')
 
 # Camera imports
@@ -50,19 +50,18 @@ from digit_session.digit_session_interface import DigitStream
 # Robot client
 from clients.rpc_client import RPCClient
 
-# Depth rendering utilities (from phantom-touch)
-sys.path.insert(0, '/home/epon04yc/phantom-touch/src/render_contact_depth_patches')
+# Depth patch rendering
 from depth_patch_renderer_session.visual_patch_utils import DepthPatchRenderer
 
 # Phantom-touch ICP tracking
-sys.path.insert(0, '/home/epon04yc/phantom-touch/src/render_contact_depth_patches/threeDoffline_object_tracking')
+sys.path.insert(0, '/home/epon04yc/phantom-touch/phantomtouch/render_contact_depth_patches/threeDoffline_object_tracking')
 from threeD_tracking_offline import ObjectTracker
 
 # D2T model for depth-to-touch conversion
 from D2T.models.unet import UNetSmall
 
 
-class PerceptionToControlPipeline:
+class staticGraspingEvaluationPipeline:
     """
     Integrated pipeline from camera capture to force control.
 
@@ -144,7 +143,7 @@ class PerceptionToControlPipeline:
         """
         try:
             print("=" * 80)
-            print("PERCEPTION-TO-CONTROL PIPELINE INITIALIZATION")
+            print("staticGraspingEvaluation PIPELINE INITIALIZATION")
             print("=" * 80)
 
             # Stage 1: Initialize camera
@@ -153,9 +152,9 @@ class PerceptionToControlPipeline:
             print("✓ Camera initialized")
 
             # Stage 2: Initialize robot
-            print("\n[Stage 2/7] Connecting to robot...")
-            self._initialize_robot()
-            print("✓ Robot connected")
+            # print("\n[Stage 2/7] Connecting to robot...")
+            # self._initialize_robot()
+            # print("✓ Robot connected")
 
             # Stage 3: Initialize DIGIT sensors
             print("\n[Stage 3/7] Initializing DIGIT sensors...")
@@ -218,7 +217,7 @@ class PerceptionToControlPipeline:
         """Initialize robot connection."""
         self.robot = RPCClient(self.cfg.robot.url)
         # Enable guiding mode for safety
-        self.robot.call("set_guiding_mode", True)
+        self.robot.call("set_guiding_mode", bool(True))
         print(f"   Connected to robot at {self.cfg.robot.url}")
 
     def _initialize_digit_sensors(self):
@@ -924,7 +923,7 @@ def main():
     """Main entry point."""
     import argparse
 
-    parser = argparse.ArgumentParser(description="Run perception-to-control pipeline")
+    parser = argparse.ArgumentParser(description="Run staticGraspingEvaluation pipeline")
     parser.add_argument(
         '--config',
         type=str,
@@ -952,7 +951,7 @@ def main():
     cfg = OmegaConf.load(args.config)
 
     # Create and run pipeline
-    pipeline = PerceptionToControlPipeline(cfg)
+    pipeline = staticGraspingEvaluationPipeline(cfg)
 
     if not pipeline.initialize():
         print("Failed to initialize pipeline")
@@ -973,17 +972,19 @@ def create_default_config(config_path: str):
                 'cx': 951.31,
                 'cy': 543.694
             },
-            'extrinsics_path': '/home/epon04yc/phantom-touch/data/calibration/robotbase_camera_transform_orbbec_fr4.npy'
+            'extrinsics_path': '/home/epon04yc/phantom-touch/phantomtouch/cameras/Orbbec/data/robotbase_camera_transform_orbbec_fr4.npy'
         },
         'robot': {
-            'url': 'http://172.29.4.15:8079/RPC2'
+            'url': 'http://10.42.0.175:9000/RPC2'
         },
         'digit': {
             'serials': ['D20866', 'D20955']
+            # 'serials': ['D20866']
+            # 'serials': ['D20955']
         },
         'sam3': {
             'text_prompt': 'object',
-            'pipeline_cfg': '/path/to/sam3d_pipeline_cfg.yaml'
+            'pipeline_cfg': '/home/epon04yc/ontouch/sam/src/checkpoints/hf/pipeline.yaml'
         },
         'cad': {
             'model_path': '/path/to/object_model.obj',

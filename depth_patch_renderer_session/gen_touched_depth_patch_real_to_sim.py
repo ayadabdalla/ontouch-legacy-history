@@ -6,15 +6,11 @@ import mujoco as mj
 from mujoco.viewer import launch_passive
 import imageio.v2 as iio
 from depth_patch_renderer_session.visual_patch_utils.math_renderer_utils import maybe_deg2rad
-from depth_patch_renderer_session.visual_patch_utils.robot_renderer_utils import ensure_Tx7, choose_arm_mapping
-from depth_patch_renderer_session.visual_patch_utils.gripper_renderer_utils import (
-                                   load_gripper_width_series,
-                                   find_gripper_actuator,
-                                   detect_ctrl_range,
-                                   width_to_ctrl)
-from depth_patch_renderer_session.visual_patch_utils.camera_3d_pose_renderer_utils import best_pose_by_fitness, load_recon_poses, parse_orbbec_pose, series_is_fully_valid
-from depth_patch_renderer_session.visual_patch_utils.object_renderer_utils import find_strawberry_body
+from depth_patch_renderer_session.visual_patch_utils.robot_renderer_utils import ensure_Tx7
+from depth_patch_renderer_session.visual_patch_utils.gripper_renderer_utils import load_gripper_width_series
+from depth_patch_renderer_session.visual_patch_utils.camera_3d_pose_renderer_utils import best_pose_by_fitness, load_recon_poses, series_is_fully_valid
 from depth_patch_renderer_session.visual_patch_utils.file_readers_utils import recording_root_from_traj
+from depth_patch_renderer_session.visual_patch_utils import DepthPatchRenderer
 from omegaconf import OmegaConf
 
 logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(message)s')
@@ -43,58 +39,39 @@ def main():
     for file_name in file_names:
         cfg.TRAJ_PATH = os.path.join(file_name, "robot_joint_states/robot_joint_states.npy")
         cfg.RECON_PATH = os.path.join(file_name, "sam3D_output_orbbec/sam3D_all_frames.npy")
-        logging.info("Loading model: %s", cfg.MJ_XML)
-        model = mj.MjModel.from_xml_path(cfg.MJ_XML)
-        data  = mj.MjData(model)
+
+        # Initialize reusable depth patch renderer
+        depth_renderer = DepthPatchRenderer(
+            scene_xml_path=cfg.MJ_XML,
+            render_width=cfg.RENDER_W,
+            render_height=cfg.RENDER_H,
+            gripper_min_width_m=cfg.GRIPPER_MIN_WIDTH_M,
+            gripper_max_width_m=cfg.GRIPPER_MAX_WIDTH_M,
+            gripper_default_cmd=cfg.GRIPPER_DEFAULT_CMD,
+        )
 
         # Load arm trajectory
         logging.info("Loading trajectory: %s", cfg.TRAJ_PATH)
         qrec = maybe_deg2rad(ensure_Tx7(np.load(cfg.TRAJ_PATH)))
         Tq = qrec.shape[0]
-        arm_idx, arm_names = choose_arm_mapping(model)
-        logging.info("Arm mapping: %s", list(zip(range(7), arm_names, arm_idx)))
-        data.qpos[arm_idx] = qrec[0]
-        data.qvel[:] = 0.0
-        mj.mj_forward(model, data)
 
-        # Load gripper widths -> command
+        # Load gripper widths
         widths = load_gripper_width_series(cfg.TRAJ_PATH)
-        act_id = find_gripper_actuator(model)
-        if widths is not None and act_id is not None:
-            lo, hi = detect_ctrl_range(model, act_id)
-            grip_cmd = width_to_ctrl(widths, lo, hi)
-            Tg = grip_cmd.shape[0]
-            logging.info("Gripper command series length: %d (ctrl range [%.1f, %.1f]).", Tg, lo, hi)
-        else:
-            grip_cmd = None
-            Tg = 0
+        Tg = len(widths) if widths is not None else 0
 
         # Load reconstructor poses (optional strawberry)
-        logging.info("Loading reconstructor poses: %s", cfg.RECON_PATH)
-        strawberry = find_strawberry_body(model)
-
         RECON_KEYS = list(getattr(cfg, "RECON_KEY", ["orbbec"]))
         ROLLOUT_POLICY = str(getattr(cfg, "ROLLOUT_POLICY", "ALL_FULL")).upper()
 
         logging.info("Loading reconstructor poses: %s", cfg.RECON_PATH)
         poses_by_key, Tr = load_recon_poses(cfg.RECON_PATH, RECON_KEYS, cfg.CAMERA_TO_WORLD)
 
-        # Set up renderer & output folder
+        # Set up output folder
         out_dir = os.path.join(recording_root_from_traj(cfg.TRAJ_PATH), "cam_renders")
         os.makedirs(out_dir, exist_ok=True)
-        render_w, render_h = cfg.RENDER_W, cfg.RENDER_H
-        renderer = mj.Renderer(model, width=render_w, height=render_h)
-        cameras = ["cam_left_digit", "cam_right_digit"]
-        cam_info = []
-        for name in cameras:
-            cid = mj.mj_name2id(model, mj.mjtObj.mjOBJ_CAMERA, name)
-            if cid >= 0:
-                cam_info.append((cid, name))
-        if not cam_info:
-            logging.warning("No named digit cameras found, will not render digit views.")
-        else:
-            logging.info("Using cameras: %s", [n for _, n in cam_info])
-        cam_names = [n for _, n in cam_info]
+
+        # Get camera names from renderer
+        cam_names = depth_renderer.get_camera_names()
 
         # Initialize manifest buffers (for .npz)
         manifest = {
@@ -147,7 +124,7 @@ def main():
         frame_idx = 0
         save_every = 1   # save every Nth frame
 
-        with launch_passive(model, data) as viewer:
+        with launch_passive(depth_renderer.model, depth_renderer.data) as viewer:
             start = time.time()
             next_tick = start + frame_dt
             iq = -1
@@ -168,30 +145,26 @@ def main():
                     if Tr > 0:
                         it = (it + 1) % Tr
 
-                    # arm joints
-                    data.qpos[arm_idx] = qrec[iq]
-                    data.qvel[:] = 0.0
-
-                    # gripper command
-                    if act_id is not None and grip_cmd is not None:
-                        data.ctrl[act_id] = float(grip_cmd[ig])
-                    elif act_id is not None:
-                        data.ctrl[act_id] = cfg.GRIPPER_DEFAULT_CMD
-
                     # --- Decide pose for this frame (always compute for manifest/logging) ---
                     chosen_key, p_sel, q_sel, f_sel, meta_sel = (None, None, None, None, {})
                     if Tr > 0:
                         chosen_key, p_sel, q_sel, f_sel, meta_sel = best_pose_by_fitness(poses_by_key, RECON_KEYS, it)
 
-                    # Apply pose to sim only if we have a strawberry and plan to save
-                    if strawberry and Tr > 0 and saving_enabled and (p_sel is not None and q_sel is not None):
-                        mode, body_id, handle, name = strawberry
-                        if mode == "mocap":
-                            data.mocap_pos[handle]  = p_sel
-                            data.mocap_quat[handle] = q_sel
-                        elif mode == "free":
-                            qadr = handle
-                            data.qpos[qadr:qadr+7] = np.array([p_sel[0], p_sel[1], p_sel[2], q_sel[0], q_sel[1], q_sel[2], q_sel[3]])
+                    # Prepare object pose tuple
+                    object_pose = None
+                    if saving_enabled and p_sel is not None and q_sel is not None:
+                        object_pose = (p_sel, q_sel)
+
+                    # Get gripper width for this frame
+                    gripper_width = float(widths[ig]) if widths is not None and Tg > 0 else None
+
+                    # Use the reusable renderer to render the frame
+                    render_output = depth_renderer.render_frame(
+                        object_pose=object_pose,
+                        robot_qpos=qrec[iq],
+                        gripper_width=gripper_width,
+                        n_sim_steps=10
+                    )
 
                     # Normalize fields for manifest/logging
                     pose_source  = chosen_key or ""
@@ -201,40 +174,20 @@ def main():
                     last_fitness_val = fitness_val
                     last_pose_success = pose_success
 
-                    mj.mj_forward(model, data)
-
-                    # after setting arm qpos and strawberry pose each frame:
-                    data.qvel[:] = 0.0
-                    mj.mj_forward(model, data)
-
-                    for _ in range(10):
-                        mj.mj_step(model, data)
-
-                    # render & (optionally) save from each camera
+                    # Save rendered images
                     cam_rgb_paths = {}
                     cam_depth_paths = {}
 
-                    for _, cam_name in cam_info:
-                        # ---- RGB ----
-                        renderer.update_scene(data, camera=cam_name)
-                        rgb = renderer.render()  # HxWx3 uint8
-
-                        # ---- Depth (meters) ----
-                        renderer.enable_depth_rendering()
-                        renderer.update_scene(data, camera=cam_name)
-                        depth_m = renderer.render()   # HxW float32, depth in meters
-                        renderer.disable_depth_rendering()
-
-                        if saving_enabled and (frame_idx % save_every == 0):
+                    if saving_enabled and (frame_idx % save_every == 0):
+                        for cam_name in cam_names:
                             rgb_path   = os.path.join(out_dir, f"{cam_name}_{frame_idx:06d}.png")
                             depth_path = os.path.join(out_dir, f"{cam_name}_{frame_idx:06d}_depth.png")
 
                             # Save RGB
-                            iio.imwrite(rgb_path, rgb)
+                            iio.imwrite(rgb_path, render_output.rgb[cam_name])
 
                             # Save depth (uint16 mm)
-                            depth_mm = np.clip(depth_m * 1000.0, 0, 65535).astype(np.uint16)
-                            iio.imwrite(depth_path, depth_mm)
+                            iio.imwrite(depth_path, render_output.depth_mm[cam_name])
 
                             cam_rgb_paths[cam_name] = rgb_path
                             cam_depth_paths[cam_name] = depth_path
@@ -271,7 +224,7 @@ def main():
                     logging.info(
                         "q=%+.3f | grip=%.1f | pose_from=%s | fitness=%s | success=%s | saving=%s",
                         float(qrec[iq, 0]),
-                        float(data.ctrl[act_id]) if act_id is not None else float('nan'),
+                        float(depth_renderer.data.ctrl[depth_renderer.act_id]) if depth_renderer.act_id is not None else float('nan'),
                         (last_pose_source if last_pose_source else "None"),
                         (None if not np.isfinite(last_fitness_val) else last_fitness_val),
                         last_pose_success,
@@ -301,6 +254,9 @@ def main():
 
         np.savez_compressed(manifest_path, **np_manifest)
         logging.info("Saved manifest: %s (frames=%d)", manifest_path, len(manifest["frame_idx"]))
+
+        # Clean up renderer
+        depth_renderer.close()
 
 if __name__ == "__main__":
     main()
