@@ -295,16 +295,37 @@ def main():
         resize_to=tuple(args.img_size),
     )
 
-    # Deterministic split
     N = len(ds_full)
     idx = list(range(N))
     random.Random(args.seed).shuffle(idx)
-    n_test = int(N * args.test_split)
-    n_val = int(N * args.val_split)
-    n_train = N - n_val - n_test
-    train_idx = idx[:n_train]
-    val_idx = idx[n_train : n_train + n_val]
-    test_idx = idx[n_train + n_val :]
+
+    # --- handle tiny dataset after aggressive filtering ---
+    if N <= 20:
+        print("[train] small dataset detected, forcing safe split")
+
+        # always keep 1 test sample
+        test_idx = idx[:1]
+        remaining = idx[1:]
+
+        if len(remaining) >= 2:
+            train_idx = remaining[:-1]
+            val_idx   = remaining[-1:]
+        elif len(remaining) == 1:
+            train_idx = remaining
+            val_idx   = remaining
+        else:
+            train_idx = test_idx
+            val_idx   = test_idx
+
+    else:
+
+    # Deterministic split
+        n_test = int(N * args.test_split)
+        n_val = int(N * args.val_split)
+        n_train = N - n_val - n_test
+        train_idx = idx[:n_train]
+        val_idx = idx[n_train : n_train + n_val]
+        test_idx = idx[n_train + n_val :]
 
     ds_train = Subset(ds_full, train_idx)
     ds_val = Subset(ds_full, val_idx)
@@ -315,21 +336,21 @@ def main():
     # DataLoaders
     train_loader = DataLoader(
         ds_train,
-        batch_size=args.batch_size,
+        batch_size=min(args.batch_size, len(ds_train)),
         shuffle=True,
         num_workers=args.num_workers,
         pin_memory=True,
     )
     val_loader = DataLoader(
         ds_val,
-        batch_size=args.batch_size,
+        batch_size=min(args.batch_size, len(ds_val)),
         shuffle=False,
         num_workers=args.num_workers,
         pin_memory=True,
     )
     test_loader = DataLoader(
         ds_test,
-        batch_size=args.batch_size,
+        batch_size=min(args.batch_size, len(ds_test)),
         shuffle=False,
         num_workers=args.num_workers,
         pin_memory=True,

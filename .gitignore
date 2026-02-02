@@ -29,3 +29,4 @@ evaluation/static_grasping/README.md
 *.ckpt
 *.pt
 wandb/
+*.ckpt
