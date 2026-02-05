@@ -3,6 +3,9 @@ from depth_patch_renderer_session.visual_patch_utils.math_renderer_utils import 
 import logging
 
 def parse_orbbec_pose(payload, CAMERA_TO_WORLD):
+    """
+    if camera to world is none, assume input is already in world frame
+    """
     val = payload
     if isinstance(val, (list, tuple)) or (isinstance(val, np.ndarray) and val.dtype == object):
         if len(val) == 2:
@@ -66,125 +69,125 @@ def parse_orbbec_pose(payload, CAMERA_TO_WORLD):
     return None, None
 
 
-# def load_recon_poses(recon_path, recon_keys, camera_to_world_flag):
-#     """
-#     poses_by_key[key][t] = (p, q, fitness, meta_dict)
-#     T = max frames
-#     """
-#     poses_by_key = {k: [] for k in recon_keys}
-#     try:
-#         recon = np.load(recon_path, allow_pickle=True)
-#         n = len(recon)
-#     except Exception as e:
-#         logging.warning("Failed to load reconstructor poses: %s", e)
-#         return poses_by_key, 0
-    
-#     sam_dict = recon.item()  # frame → output
-
-#     max_frame = max(int(k) for k in sam_dict.keys())
-
-
-#     for i in range(n):
-#         entry = recon[i]
-#         for k in recon_keys:
-#             p = q = None
-#             fitness = float("nan")
-#             meta = {}
-#             payload = entry.get(k, None) if isinstance(entry, dict) else None
-#             try:
-#                 # expected: [T_4x4, {fitness:..., success:..., ...}]
-#                 if isinstance(payload, (list, tuple)) and len(payload) == 2 and isinstance(payload[1], dict):
-#                     raw_pose, info = payload
-#                     meta = dict(info)
-#                     try:
-#                         fitness = float(info.get("fitness", float("nan")))
-#                     except Exception:
-#                         fitness = float("nan")
-#                     p, q = parse_orbbec_pose(raw_pose, camera_to_world_flag)
-
-#                 elif isinstance(payload, dict):
-#                     # allow {"T":..., "fitness":..., ...}
-#                     meta = {kk: vv for kk, vv in payload.items() if kk not in ("T", "pose", "pos", "quat")}
-#                     if "fitness" in payload:
-#                         try:
-#                             fitness = float(payload["fitness"])
-#                         except Exception:
-#                             fitness = float("nan")
-#                     p, q = parse_orbbec_pose(payload, camera_to_world_flag)
-
-#                 elif payload is not None:
-#                     p, q = parse_orbbec_pose(payload, camera_to_world_flag)
-
-#             except Exception as e:
-#                 logging.debug("Pose parse failed for key '%s' at frame %d: %s", k, i, e)
-
-#             poses_by_key[k].append((p, q, fitness, meta))
-
-#     T = max((len(v) for v in poses_by_key.values()), default=0)
-
-#     # optional sanity
-#     for k, seq in poses_by_key.items():
-#         valid = [pqfm for pqfm in seq if pqfm[0] is not None]
-#         if len(valid) >= 2:
-#             diffs = [np.linalg.norm(valid[i][0] - valid[i-1][0]) for i in range(1, len(valid))]
-#             if np.max(diffs) < 1e-6:
-#                 logging.warning("Poses for '%s' appear constant (max Δpos < 1e-6).", k)
-#     logging.info("Loaded recon keys: %s (frames %d)", list(poses_by_key.keys()), T)
-#     return poses_by_key, T
-
-def load_recon_poses(recon_path, recon_keys, CAMERA_TO_WORLD):
+def load_recon_poses(recon_path, recon_keys, camera_to_world_flag):
     """
-    NEW FORMAT (frame-wise list):
-
-    frames[t] = {
-        cam_key: frame_dict | None
-    }
-
-    Returns:
-        poses_by_key[key][t] = (p, q, dummy_fitness, meta)
-        Tr = number of frames
+    poses_by_key[key][t] = (p, q, fitness, meta_dict)
+    T = max frames
     """
-
     poses_by_key = {k: [] for k in recon_keys}
-
-    # Load SAM3D output (frame-wise list)
     try:
-        frames = np.load(recon_path, allow_pickle=True)
+        recon = np.load(recon_path, allow_pickle=True)
+        n = len(recon)
     except Exception as e:
-        logging.warning("Failed to load SAM3D file: %s", e)
+        logging.warning("Failed to load reconstructor poses: %s", e)
         return poses_by_key, 0
+    
+    sam_dict = recon.item()  # frame → output
 
-    Tr = len(frames)
+    max_frame = max(int(k) for k in sam_dict.keys())
 
-    for t in range(Tr):
-        frame_entry = frames[t]
 
-        for cam_key in recon_keys:
+    for i in range(n):
+        entry = recon[i]
+        for k in recon_keys:
             p = q = None
-            meta = {"success": False}
+            fitness = float("nan")
+            meta = {}
+            payload = entry.get(k, None) if isinstance(entry, dict) else None
+            try:
+                # expected: [T_4x4, {fitness:..., success:..., ...}]
+                if isinstance(payload, (list, tuple)) and len(payload) == 2 and isinstance(payload[1], dict):
+                    raw_pose, info = payload
+                    meta = dict(info)
+                    try:
+                        fitness = float(info.get("fitness", float("nan")))
+                    except Exception:
+                        fitness = float("nan")
+                    p, q = parse_orbbec_pose(raw_pose, camera_to_world_flag)
 
-            if isinstance(frame_entry, dict):
-                cam_data = frame_entry.get(cam_key, None)
+                elif isinstance(payload, dict):
+                    # allow {"T":..., "fitness":..., ...}
+                    meta = {kk: vv for kk, vv in payload.items() if kk not in ("T", "pose", "pos", "quat")}
+                    if "fitness" in payload:
+                        try:
+                            fitness = float(payload["fitness"])
+                        except Exception:
+                            fitness = float("nan")
+                    p, q = parse_orbbec_pose(payload, camera_to_world_flag)
 
-                if isinstance(cam_data, dict) and "pose_matrix" in cam_data:
-                    p, q = parse_orbbec_pose(
-                        {"T": cam_data["pose_matrix"]},
-                        CAMERA_TO_WORLD
-                    )
+                elif payload is not None:
+                    p, q = parse_orbbec_pose(payload, camera_to_world_flag)
 
-                    if p is not None and q is not None:
-                        meta["success"] = True
+            except Exception as e:
+                logging.debug("Pose parse failed for key '%s' at frame %d: %s", k, i, e)
+
+            poses_by_key[k].append((p, q, fitness, meta))
+
+    T = max((len(v) for v in poses_by_key.values()), default=0)
+
+    # optional sanity
+    for k, seq in poses_by_key.items():
+        valid = [pqfm for pqfm in seq if pqfm[0] is not None]
+        if len(valid) >= 2:
+            diffs = [np.linalg.norm(valid[i][0] - valid[i-1][0]) for i in range(1, len(valid))]
+            if np.max(diffs) < 1e-6:
+                logging.warning("Poses for '%s' appear constant (max Δpos < 1e-6).", k)
+    logging.info("Loaded recon keys: %s (frames %d)", list(poses_by_key.keys()), T)
+    return poses_by_key, T
+
+# def load_recon_poses(recon_path, recon_keys, CAMERA_TO_WORLD):
+#     """
+#     NEW FORMAT (frame-wise list):
+
+#     frames[t] = {
+#         cam_key: frame_dict | None
+#     }
+
+#     Returns:
+#         poses_by_key[key][t] = (p, q, dummy_fitness, meta)
+#         Tr = number of frames
+#     """
+
+#     poses_by_key = {k: [] for k in recon_keys}
+
+#     # Load SAM3D output (frame-wise list)
+#     try:
+#         frames = np.load(recon_path, allow_pickle=True)
+#     except Exception as e:
+#         logging.warning("Failed to load SAM3D file: %s", e)
+#         return poses_by_key, 0
+
+#     Tr = len(frames)
+
+#     for t in range(Tr):
+#         frame_entry = frames[t]
+
+#         for cam_key in recon_keys:
+#             p = q = None
+#             meta = {"success": False}
+
+#             if isinstance(frame_entry, dict):
+#                 cam_data = frame_entry.get(cam_key, None)
+
+#                 if isinstance(cam_data, dict) and "pose_matrix" in cam_data:
+#                     p, q = parse_orbbec_pose(
+#                         {"T": cam_data["pose_matrix"]},
+#                         CAMERA_TO_WORLD
+#                     )
+
+#                     if p is not None and q is not None:
+#                         meta["success"] = True
 
         
-            poses_by_key[cam_key].append((p, q, 0.0, meta))
+#             poses_by_key[cam_key].append((p, q, 0.0, meta))
 
-    logging.info(
-        "Loaded SAM3D recon poses (frames=%d, cameras=%s)",
-        Tr,
-        list(poses_by_key.keys())
-    )
+#     logging.info(
+#         "Loaded SAM3D recon poses (frames=%d, cameras=%s)",
+#         Tr,
+#         list(poses_by_key.keys())
+#     )
 
-    return poses_by_key, Tr
+#     return poses_by_key, Tr
 
 
 

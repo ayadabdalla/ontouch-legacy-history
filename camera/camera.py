@@ -17,9 +17,6 @@ class CameraInterface:
         if self.pipeline:
             self.pipeline.stop()
 
-    # def get_intrinsics():
-    #     raise NotImplementedError("") #TODO::add intrinsics getter to the camera interface
-
 class CameraIntrinsics:
     """Unified intrinsics class for all camera types"""
     def __init__(self, fx: float, fy: float, cx: float, cy: float, 

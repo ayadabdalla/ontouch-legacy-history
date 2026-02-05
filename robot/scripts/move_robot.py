@@ -164,7 +164,7 @@ def main():
         robot = rcsss.hw.FR3(ROBOT_IP, ik)
         robot_cfg = FR3Config()
         robot_cfg.controller = IKController.robotics_library
-        robotics_library_tcp_offset = 0.185  # measured from flange to finger tip, automatically applied by the internal controller.
+        robotics_library_tcp_offset = 0.15  # measured from flange to finger tip, automatically applied by the internal controller.
         robot_cfg.tcp_offset = rcsss.common.Pose(
             rcsss.common.FrankaHandTCPOffset()
         ) * rcsss.common.Pose(translation=[0, 0, robotics_library_tcp_offset])

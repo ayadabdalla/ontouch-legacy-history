@@ -2,8 +2,8 @@ import open3d as o3d
 import numpy as np
 
 # Load two meshes
-source_mesh = o3d.io.read_triangle_mesh("/home/opid30up/InstantMesh/outputs/instant-mesh-large/cake/meshes/alpha_00130.obj")
-target_mesh = o3d.io.read_triangle_mesh("/home/opid30up/InstantMesh/outputs/instant-mesh-large/cake/meshes/alpha_0000.obj")
+source_mesh = o3d.io.read_triangle_mesh("/home/epon04yc/InstantMesh/outputs/instant-mesh-large/cake/meshes/alpha_00130.obj") # TODO: use cfg file
+target_mesh = o3d.io.read_triangle_mesh("/home/epon04yc/InstantMesh/outputs/instant-mesh-large/cake/meshes/alpha_0000.obj") # TODO: use cfg file
 
 # Convert meshes to point clouds
 source_pcd = source_mesh.sample_points_uniformly(number_of_points=1000)
