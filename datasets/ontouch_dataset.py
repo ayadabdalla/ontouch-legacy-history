@@ -385,16 +385,17 @@ class DepthToTouchDataset(Dataset):
             except (IndexError, KeyError, ValueError) as e:
                 # If there's an issue accessing manifest data, just skip adding these fields
                 pass
+        meta["dataset_idx"] = idx
 
         return x, y, meta
 
 
 # ---------- tiny smoke test (optional) ----------
 if __name__ == "__main__":
-    base = "/mnt/dataset_drive/ayad/data/recordings/soft_strawberries"
+    base = "/home/opid30up/ontouch/data/recordings"
     ds = DepthToTouchDataset(
         base_directory_address=base,
-        contact_max_m=0.04,
+        contact_max_m=0.02,
         far_clip_m=10.0,
         side="both",
         require_both_contact=True,

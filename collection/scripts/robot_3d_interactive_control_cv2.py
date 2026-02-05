@@ -34,7 +34,7 @@ from threeDPerception.Onlineo3d_viewer import ContinuousO3DViewer
 from threeDPerception.utils import make_o3d_intrinsics
 from threeDPerception.reference_index_picker import pick_reference_indices_on_geometry
 from sam.src.sam2_class import SAM2Segmentator
-from sam.src.sam3_class import SAM3DReconstructor
+from sam.src.sam3d_class import SAM3DReconstructor
 
 # device libraries
 from digit_interface import Digit
@@ -1338,7 +1338,7 @@ class RobotInteractiveController:
             # Get current orientation
             current_pose = np.array(self.robot.call("get_pose_matrix")["pose_matrix"])
             rotation = current_pose[:3, :3]
-            current_rotation = R.from_matrix(rotation).as_euler("xyz", degrees=False)
+            current_rotation = rotation
 
             # if z-component smaller than 0.05 set it to 0.05
             if translation[2] < 0.05:
@@ -1794,9 +1794,7 @@ class RobotInteractiveController:
                     self.robot.call("get_pose_matrix")["pose_matrix"]
                 )
                 rotation = current_pose[:3, :3]
-                current_rotation = R.from_matrix(rotation).as_euler(
-                    "xyz", degrees=False
-                )
+                current_rotation = rotation
 
                 # if z-component smaller than 0.05 set it to 0.05
                 if current_translation[2] < 0.05:

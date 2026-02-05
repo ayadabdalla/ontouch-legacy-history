@@ -1,216 +1,287 @@
-import os
-import time
-from typing import Dict, Any, Optional
 import cv2
 import numpy as np
-from scipy.spatial.transform import Rotation as R
-from sklearn import metrics
-from .inference import Inference
-from threeDPerception.utils import depth_color_mask_to_rgbd
-import open3d as o3d
+import os
+import tempfile
+from typing import List, Tuple, Optional
+
 import torch
+from sam3.model_builder import build_sam3_video_predictor
 
-class SAM3DReconstructor:
+
+class SAM3Segmentator:
     """
-    Lightweight SAM3D wrapper for online pipelines.
+    Streaming SAM3 segmentator with text prompt support.
 
-    - Input: RGB image + binary mask (from SAM2)
-    - Output: full SAM3D inference dictionary
-    - Designed for per-frame updates
+    SAM3 uses a video predictor interface that requires a directory of frames.
+    For streaming use, we maintain a temporary directory and update frames incrementally.
     """
 
-    def __init__(
+    def __init__(self, text_prompt: str = "object"):
+        """
+        Initialize SAM3 segmentator.
+
+        Args:
+            text_prompt: Text description of object to segment (e.g., "strawberry", "cup")
+        """
+        self.text_prompt = text_prompt
+        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+
+        self.video_predictor = None
+        self.session_id: Optional[str] = None
+        self.last_mask: Optional[np.ndarray] = None
+
+        self.current_image = None
+        self.current_frame_idx = 0
+
+        # Temporary directory for frame storage (SAM3 requires directory input)
+        self._temp_dir = None
+        self._frame_paths = []
+
+        self._initialize_sam3()
+
+    def _initialize_sam3(self):
+        """Initialize SAM3 video predictor."""
+        try:
+            self.video_predictor = build_sam3_video_predictor()
+            print(f"SAM3 initialized for streaming on {self.device}")
+        except Exception as e:
+            print(f"Failed to initialize SAM3: {e}")
+
+    def _ensure_temp_dir(self):
+        """Ensure temporary directory exists for frame storage."""
+        if self._temp_dir is None:
+            self._temp_dir = tempfile.mkdtemp(prefix="sam3_frames_")
+        return self._temp_dir
+
+    def _save_frame_to_temp(self, frame: np.ndarray) -> str:
+        """Save frame to temporary directory with sequential naming."""
+        temp_dir = self._ensure_temp_dir()
+        frame_path = os.path.join(temp_dir, f"frame_{self.current_frame_idx:06d}.png")
+        cv2.imwrite(frame_path, cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
+        self._frame_paths.append(frame_path)
+        return frame_path
+
+    def start_streaming_prompt(
         self,
-        intrinsics: o3d.camera.PinholeCameraIntrinsic,
-        pipeline_cfg_path: str,
-        camera_name: str, 
-        T_robot_camera: Optional[np.ndarray] = None,
-        compile: bool = False,
-        
-        # device: Optional[str] = None,
-    ) -> None:
+        frame: np.ndarray,
+        text_prompt: Optional[str] = None,
+        points: Optional[List[Tuple[int, int]]] = None,
+        labels: Optional[List[int]] = None,
+        obj_id: int = 1
+    ):
         """
-        Args:
-            pipeline_cfg_path: path to SAM3D pipeline.yaml
-            device: optional device override ("cuda", "cpu")
-        """
-        self.sam3d = Inference(
-            pipeline_cfg_path,
-            compile=compile,
+        Initialize object tracking with text prompt.
 
-            # device=device,
-        )
-        self.intr = intrinsics
-        self.camera_name = camera_name
-        self.T_robot_camera = T_robot_camera
-
-
-        self.last_update_t: float = 0.0
-        self.last_output: Optional[Dict[str, Any]] = None
-
-
-    # Helpers optional, you can check the code and remove if not required.
-    @staticmethod
-    def _validate_inputs(rgb: np.ndarray, mask: np.ndarray) -> None:
-        if rgb.ndim != 3 or rgb.shape[2] != 3:
-            raise ValueError("RGB image must be HxWx3")
-
-        if mask.ndim != 2:
-            raise ValueError("Mask must be HxW")
-
-        if rgb.shape[:2] != mask.shape:
-            raise ValueError("RGB and mask resolution mismatch")
-
-    @staticmethod
-    def _to_binary_mask(mask: np.ndarray) -> np.ndarray:
-        """
-        Converts any mask format to strict boolean mask.
-        """
-        if mask.dtype == np.bool_:
-            return mask
-        return mask > 0
-    
-    @staticmethod
-    def quat_t_to_homogeneous(
-        quat: np.ndarray,
-        translation: np.ndarray,
-    ) -> np.ndarray:
-        """
-        Convert quaternion + translation to a 4x4 homogeneous transform.
+        SAM3 uses text prompts instead of point prompts for initialization.
+        Points/labels are ignored but kept for API compatibility with SAM2Segmentator.
 
         Args:
-            quat: (4,) quaternion in (x, y, z, w) format
-            translation: (3,) translation vector
+            frame: First RGB frame
+            text_prompt: Text description of object to segment (overrides init prompt)
+            points: Ignored (kept for API compatibility)
+            labels: Ignored (kept for API compatibility)
+            obj_id: Object ID for tracking
+        """
+        if text_prompt is not None:
+            self.text_prompt = text_prompt
+
+        self.current_image = frame.copy()
+        self.current_frame_idx = 0
+
+        # Reset temp directory for new session
+        self._cleanup_temp_dir()
+
+        # Save first frame
+        self._save_frame_to_temp(frame)
+
+        # Start SAM3 session
+        try:
+            response = self.video_predictor.handle_request(
+                request=dict(
+                    type="start_session",
+                    resource_path=self._ensure_temp_dir()
+                )
+            )
+            self.session_id = response["session_id"]
+
+            # Add text prompt at first frame
+            response = self.video_predictor.handle_request(
+                request=dict(
+                    type="add_prompt",
+                    session_id=self.session_id,
+                    frame_index=0,
+                    text=self.text_prompt,
+                )
+            )
+
+            # Extract mask from response
+            if "outputs" in response and "out_binary_masks" in response["outputs"]:
+                mask = response["outputs"]["out_binary_masks"][0]
+                self.last_mask = mask.astype(np.uint8)
+
+            self.current_frame_idx = 1
+
+        except Exception as e:
+            print(f"Failed to start SAM3 session: {e}")
+            self.session_id = None
+
+    def update_stream_frame(self, frame: np.ndarray, obj_id: int = 1) -> Tuple[Optional[np.ndarray], Optional[Tuple[int, int]]]:
+        """
+        Update and return overlaid segmentation for the next frame.
+
+        Args:
+            frame: RGB frame to segment
+            obj_id: Object ID (kept for API compatibility)
 
         Returns:
-            T: (4,4) homogeneous transformation matrix
+            Tuple of (overlay_image, centroid) or (frame, None) on failure
         """
-        if quat.shape != (4,):
-            raise ValueError("Quaternion must have shape (4,)")
+        if self.video_predictor is None or self.session_id is None:
+            print("Streaming predictor not initialized.")
+            return frame.copy(), None
 
-        if translation.shape != (3,):
-            raise ValueError("Translation must have shape (3,)")
+        self.current_image = frame.copy()
 
-        # Quaternion → rotation matrix
-        R_mat = R.from_quat(quat).as_matrix()
+        # Save frame to temp directory
+        self._save_frame_to_temp(frame)
 
-        # Build homogeneous transform
-        T = np.eye(4, dtype=np.float32)
-        T[:3, :3] = R_mat
-        T[:3, 3] = translation
+        # Close current session and start new one with updated frames
+        # SAM3 requires re-initialization for new frames in streaming mode
+        try:
+            # Close old session
+            self.video_predictor.handle_request(
+                request=dict(
+                    type="close_session",
+                    session_id=self.session_id,
+                )
+            )
 
-        return T
+            # Start new session with all frames
+            response = self.video_predictor.handle_request(
+                request=dict(
+                    type="start_session",
+                    resource_path=self._ensure_temp_dir()
+                )
+            )
+            self.session_id = response["session_id"]
 
-    def update(
-        self,
-        *,
-        color: np.ndarray,
-        mask: np.ndarray,
-        depth: np.ndarray,
-        depth_scale: float = 1000.0,
-        depth_trunc: float = 3.0,
-        frame_idx: int = 0,        # add this or use self.frame_idx
-    ) -> Dict[str, Any]:
+            # Add text prompt at first frame
+            self.video_predictor.handle_request(
+                request=dict(
+                    type="add_prompt",
+                    session_id=self.session_id,
+                    frame_index=0,
+                    text=self.text_prompt,
+                )
+            )
+
+            # Propagate to get masks for all frames
+            outputs_per_frame = {}
+            for response in self.video_predictor.handle_stream_request(
+                request=dict(
+                    type="propagate_in_video",
+                    session_id=self.session_id,
+                )
+            ):
+                outputs_per_frame[response["frame_index"]] = response["outputs"]
+
+            # Get mask for current frame
+            if self.current_frame_idx in outputs_per_frame:
+                output = outputs_per_frame[self.current_frame_idx]
+                if "out_binary_masks" in output:
+                    mask = output["out_binary_masks"][0]
+                    self.last_mask = mask.astype(np.uint8)
+                else:
+                    self.last_mask = None
+            else:
+                self.last_mask = None
+
+        except Exception as e:
+            print(f"Error updating SAM3 frame: {e}")
+            self.last_mask = None
+
+        self.current_frame_idx += 1
+
+        # Generate overlay
+        if self.last_mask is not None:
+            overlay, centroid = self._overlay_mask_with_centroid(self.last_mask, frame)
+            return overlay, centroid
+        else:
+            return frame.copy(), None
+
+    def _overlay_mask_with_centroid(self, mask: np.ndarray, frame: np.ndarray, alpha: float = 0.5) -> Tuple[np.ndarray, Tuple[int, int]]:
         """
-        Run SAM3D inference on a single frame.
+        Overlay light blue mask and draw centroid.
+
+        Args:
+            mask: Binary mask (H, W)
+            frame: RGB frame
+            alpha: Overlay transparency
+
+        Returns:
+            Tuple of (overlay_image, centroid_xy)
         """
-        self._validate_inputs(color, mask)
-        mask_bin = self._to_binary_mask(mask).astype(bool)
-        H, W = depth.shape
+        if mask is None:
+            return frame.copy(), (0, 0)
 
-        # Intrinsics
-        # print( self.intr)
-        fx, fy = self.intr.get_focal_length()
-        cx, cy = self.intr.get_principal_point()
-        print(fx, fy, cx, cy)
-        # Depth → meters
-        z = depth.astype(np.float32) / float(depth_scale)
-        z[~np.isfinite(z)] = 0.0
-        z[z <= 0.0] = 0.0
+        mask = mask.squeeze()
+        mask_uint8 = (mask * 255).astype(np.uint8)
+        overlay = frame.copy()
 
-        if depth_trunc is not None:
-            z[z > depth_trunc] = depth_trunc
+        blue_color = (255, 200, 100)
+        color_mask = np.zeros_like(frame, dtype=np.uint8)
+        for c in range(3):
+            color_mask[:, :, c] = np.where(mask_uint8 > 0, blue_color[c], 0)
 
-        # Light hole filling
-        for _ in range(4):
-            invalid = z == 0
-            if not invalid.any():
-                break
-            sumv = np.zeros_like(z)
-            cntv = np.zeros_like(z, dtype=np.uint16)
-            # up
-            v = z.copy()
-            v[1:] = z[:-1]
-            m = np.zeros_like(invalid, dtype=bool)
-            m[1:] = ~invalid[:-1]
-            sumv[m] += v[m]
-            cntv[m] += 1
-            # down
-            v = z.copy()
-            v[:-1] = z[1:]
-            m = np.zeros_like(invalid, dtype=bool)
-            m[:-1] = ~invalid[1:]
-            sumv[m] += v[m]
-            cntv[m] += 1
-            # left
-            v = z.copy()
-            v[:, 1:] = z[:, :-1]
-            m = np.zeros_like(invalid, dtype=bool)
-            m[:, 1:] = ~invalid[:, :-1]
-            sumv[m] += v[m]
-            cntv[m] += 1
-            # right
-            v = z.copy()
-            v[:, :-1] = z[:, 1:]
-            m = np.zeros_like(invalid, dtype=bool)
-            m[:, :-1] = ~invalid[:, 1:]
-            sumv[m] += v[m]
-            cntv[m] += 1
+        overlay = cv2.addWeighted(overlay, 1.0, color_mask, alpha, 0)
 
-            can_fill = invalid & (cntv > 0)
-            z[can_fill] = sumv[can_fill] / cntv[can_fill]
+        # Centroid
+        M = cv2.moments(mask_uint8)
+        if M["m00"] > 0:
+            cx = int(M["m10"] / M["m00"])
+            cy = int(M["m01"] / M["m00"])
+            cv2.drawMarker(overlay, (cx, cy), (255, 255, 255), markerType=cv2.MARKER_CROSS, markerSize=10, thickness=2)
+        else:
+            cx, cy = 0, 0
 
-        # Back-project ----------
-        u, v = np.meshgrid(np.arange(W), np.arange(H))
-        x = (u - cx) * z / fx
-        y = (v - cy) * z / fy
+        return overlay, (cx, cy)
 
-        pointmap = np.stack([x, y, z], axis=-1)
-
-        # Apply mask LAST
-        pointmap[~mask_bin] = np.nan
-        pointmap[z == 0] = np.nan
-
-        # Saving point cloud for debugging
-        valid_points = pointmap.view(np.ndarray)
-        valid_points = valid_points.reshape(-1, 3)
-        valid_points = valid_points[~np.isnan(valid_points).any(axis=1)]  # Removing NaN values
-
-        # Create a point cloud object from the valid points
-        pcd = o3d.geometry.PointCloud()
-        pcd.points = o3d.utility.Vector3dVector(valid_points)
-
-        # Save the point cloud to a PLY file
-        o3d.io.write_point_cloud("output_pointcloud.ply", pcd)
-        pointmap = torch.from_numpy(pointmap).float()
-
-        # SAM3D Inference
-        sam_out: Dict[str, Any] = self.sam3d(
-            image=color,
-            mask=mask_bin,
-            seed=0,
-            pointmap=pointmap,
-        )
-
-        self.last_output = sam_out
-        return sam_out
-
-    def get_last_output(self) -> Optional[Dict[str, Any]]:
-        return self.last_output
-
-    def reset(self) -> None:
+    def get_best_mask(self) -> Optional[np.ndarray]:
         """
-        Clears cached output (SAM3D itself is stateless).
+        Return the most recently computed binary mask (H×W uint8 array).
+
+        Returns:
+            Binary mask array or None if no mask has been generated
         """
-        self.last_output = None
-        self.last_update_t = 0.0
+        return self.last_mask
+
+    def _cleanup_temp_dir(self):
+        """Clean up temporary directory and reset frame tracking."""
+        if self._temp_dir is not None and os.path.exists(self._temp_dir):
+            import shutil
+            try:
+                shutil.rmtree(self._temp_dir)
+            except Exception as e:
+                print(f"Warning: Failed to cleanup temp dir: {e}")
+        self._temp_dir = None
+        self._frame_paths = []
+
+    def close(self):
+        """Close SAM3 session and cleanup resources."""
+        if self.session_id is not None and self.video_predictor is not None:
+            try:
+                self.video_predictor.handle_request(
+                    request=dict(
+                        type="close_session",
+                        session_id=self.session_id,
+                    )
+                )
+            except Exception as e:
+                print(f"Warning: Failed to close SAM3 session: {e}")
+            self.session_id = None
+
+        self._cleanup_temp_dir()
+
+    def __del__(self):
+        """Destructor to ensure cleanup."""
+        self.close()

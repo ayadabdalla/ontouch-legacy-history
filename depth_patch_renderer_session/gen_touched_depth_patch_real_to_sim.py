@@ -1,5 +1,4 @@
 import os
-import cv2
 import time
 import logging
 import numpy as np
@@ -22,6 +21,30 @@ logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(message)s')
 # ------------------ config ------------------
 CFG_PATH = "config/visual_patch_renderer.yaml"
 cfg = OmegaConf.load(CFG_PATH)
+
+def materialize_xml_template(
+    template_xml_path,
+    output_xml_path,
+    strawberry_mesh_path,
+    strawberry_scale_str,
+):
+    with open(template_xml_path, "r") as f:
+        xml_text = f.read()
+
+    xml_text = xml_text.replace(
+        "{{STRAWBERRY_MESH_PATH}}",
+        strawberry_mesh_path
+    )
+
+    xml_text = xml_text.replace(
+        "{{STRAWBERRY_SCALE}}",
+        strawberry_scale_str
+    )
+
+    with open(output_xml_path, "w") as f:
+        f.write(xml_text)
+
+
 # ------------------ main ------------------
 def main():
     # Load model from file path (no inline XML)
@@ -44,9 +67,20 @@ def main():
     for file_name in file_names:
         cfg.TRAJ_PATH = os.path.join(file_name, "robot_joint_states/robot_joint_states.npy")
         cfg.RECON_PATH = os.path.join(file_name, "sam3D_output_orbbec/sam3D_all_frames.npy")
-        print(f"Processing recording: {cfg.TRAJ_PATH}")
-        logging.info("Loading model: %s", cfg.MJ_XML)
-        model = mj.MjModel.from_xml_path(cfg.MJ_XML)
+
+  
+        strawberry_mesh_path = "/home/opid30up/ontouch/data/Strawberry_mesh.stl"
+
+        generated_xml = cfg.MJ_XML.replace(".xml", "_generated.xml")
+
+        materialize_xml_template(
+            cfg.MJ_XML,
+            generated_xml,
+            strawberry_mesh_path
+        )
+
+        logging.info("Loading model: %s", generated_xml)
+        model = mj.MjModel.from_xml_path(generated_xml)
         data  = mj.MjData(model)
 
         # Load arm trajectory
@@ -80,7 +114,6 @@ def main():
 
         logging.info("Loading reconstructor poses: %s", cfg.RECON_PATH)
         poses_by_key, Tr = load_recon_poses(cfg.RECON_PATH, RECON_KEYS, cfg.CAMERA_TO_WORLD)
-        # print("Poses_by_key:", poses_by_key)
 
         # Set up renderer & output folder
         out_dir = os.path.join(recording_root_from_traj(cfg.TRAJ_PATH), "cam_renders")
@@ -110,6 +143,9 @@ def main():
             "rgb_paths": {name: [] for name in cam_names},
             "depth_paths": {name: [] for name in cam_names},
         }
+
+        # rest of your code continues unchanged …
+
 
         # load timestamps if available
         TIMESTAMPS_PATH = os.path.join(recording_root_from_traj(cfg.TRAJ_PATH), "timestamps/timestamps.npy")
@@ -143,8 +179,8 @@ def main():
         else:
             rollout_ready = all(series_is_fully_valid(poses_by_key[k]) for k in RECON_KEYS)  # default
 
-        # saving_enabled = bool(rollout_ready)
-        saving_enabled = True
+        saving_enabled = bool(rollout_ready)
+        # saving_enabled = True # FORCE saving for all sessions
         logging.info("Rollout policy=%s | saving_enabled=%s", ROLLOUT_POLICY, saving_enabled)
 
         # ----- frame loop -----
@@ -185,9 +221,7 @@ def main():
                     # --- Decide pose for this frame (always compute for manifest/logging) ---
                     chosen_key, p_sel, q_sel, f_sel, meta_sel = (None, None, None, None, {})
                     if Tr > 0:
-                        print(Tr, it)
                         chosen_key, p_sel, q_sel, f_sel, meta_sel = best_pose_by_fitness(poses_by_key, RECON_KEYS, it)
-                        print(p_sel, q_sel, f_sel, meta_sel)
 
                     # Apply pose to sim only if we have a strawberry and plan to save
                     if strawberry and Tr > 0 and saving_enabled and (p_sel is not None and q_sel is not None):
@@ -221,12 +255,9 @@ def main():
                     cam_depth_paths = {}
 
                     for _, cam_name in cam_info:
-                        # print(f"Rendering camera: {cam_name}")
                         # ---- RGB ----
                         renderer.update_scene(data, camera=cam_name)
                         rgb = renderer.render()  # HxWx3 uint8
-                        cv2.imshow("Render", rgb)
-                        cv2.waitKey(1)
 
                         # ---- Depth (meters) ----
                         renderer.enable_depth_rendering()

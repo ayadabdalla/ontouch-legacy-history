@@ -2,7 +2,7 @@
 import xmlrpc.client
 
 class RPCClient:
-    def __init__(self, server_url="http://localhost:8000/RPC2"):
+    def __init__(self, server_url="http://10.42.0.175:9000/RPC2"):
         self.server_url = server_url
         self.proxy = xmlrpc.client.ServerProxy(self.server_url, allow_none=True)
         
@@ -33,7 +33,7 @@ class RPCClient:
 # Example usage for client:
 if __name__ == "__main__":
     # Create client instance
-    robot = RPCClient("http://172.29.4.15:8000/RPC2")
+    robot = RPCClient("http://10.42.0.175:9000/RPC2")
     
     try:
         print(robot.call("get_pose_matrix"))

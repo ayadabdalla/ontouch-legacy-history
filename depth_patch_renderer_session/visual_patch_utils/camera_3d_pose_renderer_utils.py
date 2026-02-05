@@ -3,19 +3,12 @@ from depth_patch_renderer_session.visual_patch_utils.math_renderer_utils import 
 import logging
 
 def parse_orbbec_pose(payload, CAMERA_TO_WORLD):
-    """
-    if camera to world is none, assume input is already in world frame
-    """
     val = payload
     if isinstance(val, (list, tuple)) or (isinstance(val, np.ndarray) and val.dtype == object):
         if len(val) == 2:
             T = np.asarray(val[0])
             if T.shape == (4, 4):
                 Tw = CAMERA_TO_WORLD @ T
-                # if CAMERA_TO_WORLD is None:
-                #     Tw = T
-                # else:
-                #     Tw = CAMERA_TO_WORLD @ T
                 R, t = Tw[:3, :3], Tw[:3, 3]
                 return t, rmat_to_quat_wxyz(R)
             else:
@@ -25,10 +18,6 @@ def parse_orbbec_pose(payload, CAMERA_TO_WORLD):
             T = np.asarray(val)
             if T.shape == (4, 4):
                 Tw = CAMERA_TO_WORLD @ T
-                # if CAMERA_TO_WORLD is None:
-                #     Tw = T
-                # else:
-                #     Tw = CAMERA_TO_WORLD @ T
                 R, t = Tw[:3, :3], Tw[:3, 3]
                 return t, rmat_to_quat_wxyz(R)
         except Exception:
@@ -48,10 +37,6 @@ def parse_orbbec_pose(payload, CAMERA_TO_WORLD):
 
         if T.shape == (4, 4):
             Tw = CAMERA_TO_WORLD @ T
-            # if CAMERA_TO_WORLD is None:
-            #     Tw = T
-            # else:
-            #     Tw = CAMERA_TO_WORLD @ T
             R, t = Tw[:3, :3], Tw[:3, 3]
             return t, rmat_to_quat_wxyz(R)
         return None, None
@@ -59,17 +44,13 @@ def parse_orbbec_pose(payload, CAMERA_TO_WORLD):
     T = np.asarray(val)
     if T.shape == (4, 4):
         Tw = CAMERA_TO_WORLD @ T
-        # if CAMERA_TO_WORLD is None:
-        #     Tw = T
-        # else:
-        #     Tw = CAMERA_TO_WORLD @ T
         R, t = Tw[:3, :3], Tw[:3, 3]
         return t, rmat_to_quat_wxyz(R)
 
     return None, None
 
 
-def load_recon_poses(recon_path, recon_keys, camera_to_world_flag):
+def load_recon_poses(recon_path, recon_keys, camera_to_world):
     """
     poses_by_key[key][t] = (p, q, fitness, meta_dict)
     T = max frames
@@ -81,10 +62,6 @@ def load_recon_poses(recon_path, recon_keys, camera_to_world_flag):
     except Exception as e:
         logging.warning("Failed to load reconstructor poses: %s", e)
         return poses_by_key, 0
-    
-    sam_dict = recon.item()  # frame → output
-
-    max_frame = max(int(k) for k in sam_dict.keys())
 
 
     for i in range(n):
@@ -103,7 +80,7 @@ def load_recon_poses(recon_path, recon_keys, camera_to_world_flag):
                         fitness = float(info.get("fitness", float("nan")))
                     except Exception:
                         fitness = float("nan")
-                    p, q = parse_orbbec_pose(raw_pose, camera_to_world_flag)
+                    p, q = parse_orbbec_pose(raw_pose, camera_to_world)
 
                 elif isinstance(payload, dict):
                     # allow {"T":..., "fitness":..., ...}
@@ -113,10 +90,10 @@ def load_recon_poses(recon_path, recon_keys, camera_to_world_flag):
                             fitness = float(payload["fitness"])
                         except Exception:
                             fitness = float("nan")
-                    p, q = parse_orbbec_pose(payload, camera_to_world_flag)
+                    p, q = parse_orbbec_pose(payload, camera_to_world)
 
                 elif payload is not None:
-                    p, q = parse_orbbec_pose(payload, camera_to_world_flag)
+                    p, q = parse_orbbec_pose(payload, camera_to_world)
 
             except Exception as e:
                 logging.debug("Pose parse failed for key '%s' at frame %d: %s", k, i, e)
@@ -206,10 +183,9 @@ def best_pose_by_fitness(poses_by_key, keys, t):
         if p is None or q is None: continue
         score = f if np.isfinite(f) else -np.inf
         # tie-breaker: prefer success=True on equal fitness
-    #     succ = bool(meta.get("success", False))
-    #     if score > best_fit or (score == best_fit and succ and not bool(best[4].get("success", False))):
-    #         best = (k, p, q, f, meta)
-    #         best_fit = score
-    # return best  #TODO for multiple cameras
-        best = (k, p, q, f, meta)
-    return best
+        succ = bool(meta.get("success", False))
+        if score > best_fit or (score == best_fit and succ and not bool(best[4].get("success", False))):
+            best = (k, p, q, f, meta)
+            best_fit = score
+    return best  #TODO for multiple cameras
+
