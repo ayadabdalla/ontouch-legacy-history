@@ -149,7 +149,7 @@ class RobotInteractiveController:
         self.gripper_state: bool = True
         self.running: bool = False
         self.current_color_image: Optional[np.ndarray] = None
-        self.active_camera: str = "orbbec"
+        self.active_camera: str = "rs_D405"
 
         # Camera images
         self.camera_images: Dict[str, np.ndarray] = {}
@@ -398,7 +398,6 @@ class RobotInteractiveController:
             # Initialize SAM3D reconstructors
             if self.enable_sam3d:
                 from sam.src.sam3d_class import SAM3DReconstructor
-
                 for cam in cam_list:
                     cam_int = self.cfg.CAMERA_INTRINSICS[cam]
                     width, height = self.cfg.CAMERA_RESOLUTIONS[cam]
@@ -410,6 +409,10 @@ class RobotInteractiveController:
                         width,
                         height,
                     )
+                    print(f"Initializing SAM3D reconstructor for camera: {cam}")
+                    print(f"Using intrinsics: {cam_int['fx']}, {cam_int['fy']}, {cam_int['cx']}, {cam_int['cy']}")
+                    print(f"Using extrinsics: {self.camera_extrinsics[cam]}")
+                    print(width, height)
                     if cam == "orbbec": #TODO:: currently using only orbbec for sam3d reconstruction
                         self.sam3d_reconstructors[cam] = SAM3DReconstructor(
                             pipeline_cfg_path=self.cfg.sam3_cfg.sam3d_pipeline_cfg,
@@ -420,8 +423,8 @@ class RobotInteractiveController:
                         )
                     break
 
-            print("Initialization complete!")
-            return True
+                print("Initialization complete!")
+                return True
 
         except Exception as e:
             print(f"Initialization failed: {e}")
@@ -546,6 +549,7 @@ class RobotInteractiveController:
                 if self.active_camera == "orbbec":
                     self.current_depth_data = depth_data
                     self.current_color_image = color_image.copy()
+            
 
         # Process RealSense cameras
         if self.enable_realsense:
@@ -683,7 +687,6 @@ class RobotInteractiveController:
                     )
                     self.current_sam3d_outputs[cam] = sam3d_out
                     self.current_sam3d_valid = True
-
                 except Exception as e:
                     print(f"[SAM3D] Failed on camera {cam}: {e}")
                     self.current_sam3d_outputs[cam] = np.nan

@@ -25,15 +25,15 @@ from omegaconf import OmegaConf
 import open3d as o3d
 from scipy.spatial.transform import Rotation as R
 
-# Add repository paths
-sys.path.insert(0, '/home/epon04yc/phantom-touch/phantomtouch')
-sys.path.insert(0, '/home/epon04yc/ontouch')
+# # Add repository paths
+# sys.path.insert(0, '/home/epon04yc/phantom-touch/phantomtouch')
+# sys.path.insert(0, '/home/epon04yc/ontouch')
 
 # Camera imports
 from camera.orbbec_camera import OrbbecCamera
 
 # SAM3 segmentation
-from sam.src.sam3d_class import SAM3DReconstructor
+# from sam.src.sam3d_class import SAM3DReconstructor
 from sam.src.sam3_class import SAM3Segmentator
 
 # 3D tracking and reconstruction
@@ -152,9 +152,9 @@ class staticGraspingEvaluationPipeline:
             print("✓ Camera initialized")
 
             # Stage 2: Initialize robot
-            # print("\n[Stage 2/7] Connecting to robot...")
-            # self._initialize_robot()
-            # print("✓ Robot connected")
+            print("\n[Stage 2/7] Connecting to robot...")
+            self._initialize_robot()
+            print("✓ Robot connected")
 
             # Stage 3: Initialize DIGIT sensors
             print("\n[Stage 3/7] Initializing DIGIT sensors...")
@@ -173,7 +173,7 @@ class staticGraspingEvaluationPipeline:
 
             # Stage 6: Initialize D2T model
             print("\n[Stage 6/7] Loading D2T depth-to-touch model...")
-            self._initialize_d2t_model()
+            self._initialize_d2t_model() #TODO:: stopped here
             print("✓ D2T model loaded")
 
             # Stage 7: Initialize force controller
@@ -248,13 +248,13 @@ class staticGraspingEvaluationPipeline:
             self.cfg.camera.height
         )
 
-        self.sam3d_reconstructor = SAM3DReconstructor(
-            pipeline_cfg_path=self.cfg.sam3.pipeline_cfg,
-            camera_name="orbbec",
-            T_robot_camera=self.camera_extrinsics,
-            compile=False,
-            intrinsics=intrinsics_o3d
-        )
+        # self.sam3d_reconstructor = SAM3DReconstructor(
+        #     pipeline_cfg_path=self.cfg.sam3.pipeline_cfg,
+        #     camera_name="orbbec",
+        #     T_robot_camera=self.camera_extrinsics,
+        #     compile=False,
+        #     intrinsics=intrinsics_o3d
+        # )
         print(f"   SAM3 and SAM3D initialized")
 
     def _initialize_tracking(self):
@@ -267,7 +267,7 @@ class staticGraspingEvaluationPipeline:
 
         # Apply scaling if specified
         vertices = np.asarray(self.cad_mesh.vertices)
-        vertices *= self.cfg.cad.scale
+        # vertices *= self.cfg.cad.scale
         self.cad_mesh.vertices = o3d.utility.Vector3dVector(vertices)
         self.cad_mesh.compute_vertex_normals()
 
@@ -275,6 +275,7 @@ class staticGraspingEvaluationPipeline:
         self.cad_pcd = self.cad_mesh.sample_points_uniformly(
             number_of_points=self.cfg.icp.cad_sample_points
         )
+        self.cad_pcd.estimate_normals()
 
         print(f"   Loaded CAD model: {self.cfg.cad.model_path}")
         print(f"   CAD mesh: {len(self.cad_mesh.vertices)} vertices, {len(self.cad_mesh.triangles)} triangles")
@@ -289,7 +290,6 @@ class staticGraspingEvaluationPipeline:
             self.cfg.camera.width,
             self.cfg.camera.height
         )
-
         self.pose_reconstructor = OnlineObjectReconstructor(
             intrinsics_o3d,
             self.camera_extrinsics,
@@ -299,14 +299,7 @@ class staticGraspingEvaluationPipeline:
 
         # Initialize ICP tracker (phantom-touch style)
         self.icp_tracker = ObjectTracker(
-            cad_model_path=self.cfg.cad.model_path,
-            camera_intrinsics=self.camera_intrinsics,
-            camera_extrinsics=self.camera_extrinsics,
-            icp_params={
-                'voxel_size': self.cfg.icp.voxel_size,
-                'max_correspondence_distance': self.cfg.icp.max_correspondence_distance,
-                'max_iteration': self.cfg.icp.max_iteration
-            }
+            config= OmegaConf.load(self.cfg.icp.tracker_cfg_path),
         )
 
     def _initialize_d2t_model(self):
@@ -315,7 +308,7 @@ class staticGraspingEvaluationPipeline:
             raise FileNotFoundError(f"D2T checkpoint not found: {self.cfg.d2t.checkpoint_path}")
 
         # Load checkpoint
-        checkpoint = torch.load(self.cfg.d2t.checkpoint_path, map_location=self.d2t_device)
+        checkpoint = torch.load(self.cfg.d2t.checkpoint_path, map_location=self.d2t_device, weights_only=False)
 
         # Get model parameters from checkpoint
         in_ch = checkpoint.get('in_ch', 1)  # 1 for grayscale depth, 3 for turbo colormap
@@ -338,6 +331,7 @@ class staticGraspingEvaluationPipeline:
         print(f"   Device: {self.d2t_device}")
 
     def _initialize_force_controller(self):
+        #TODO: mock up sensors with a mock up object that can replace the real ones and retrieve the signal from d2t
         """Initialize force controller from sparsh."""
         # Load sparsh config
         sparsh_cfg = OmegaConf.load(self.cfg.force_control.sparsh_config_path)
@@ -511,18 +505,18 @@ class staticGraspingEvaluationPipeline:
             # Use SAM3D for 3D reconstruction and pose estimation
             depth_scale = 1000.0  # Orbbec depth in mm
 
-            sam3d_output = self.sam3d_reconstructor.update(
-                color=rgb,
-                mask=mask,
-                depth=depth,
-                depth_scale=depth_scale
-            )
+            # sam3d_output = self.sam3d_reconstructor.update(
+            #     color=rgb,
+            #     mask=mask,
+            #     depth=depth,
+            #     depth_scale=depth_scale
+            # )
 
-            # Extract pose from SAM3D output
-            if sam3d_output is not None and 'pose' in sam3d_output:
-                pose_matrix = sam3d_output['pose']
-                self.current_sam3d_output = sam3d_output
-                return pose_matrix, sam3d_output
+            # # Extract pose from SAM3D output
+            # if sam3d_output is not None and 'pose' in sam3d_output:
+            #     pose_matrix = sam3d_output['pose']
+            #     self.current_sam3d_output = sam3d_output
+            #     return pose_matrix, sam3d_output
 
             # Fallback: use pose reconstructor
             observation_keypoints = None  # No keypoints for static grasping
@@ -538,7 +532,7 @@ class staticGraspingEvaluationPipeline:
             )
 
             if pose_data is not None and pose_data[0] is not None:
-                return pose_data[0], sam3d_output
+                return pose_data[0], None
 
             return None, None
 
@@ -565,7 +559,8 @@ class staticGraspingEvaluationPipeline:
         """
         try:
             # Convert depth to point cloud
-            pcd = self.icp_tracker.depth_to_point_cloud(depth, mask)
+            # inspect the depth and mask visually
+            pcd,_ = self.icp_tracker.depth_to_point_cloud(depth, mask)
 
             if pcd is None or len(pcd.points) < 100:
                 return initial_pose  # Not enough points, use initial estimate
@@ -632,17 +627,18 @@ class staticGraspingEvaluationPipeline:
             # Get current robot state
             robot_state = self.robot.call("get_joint_position")["joint_positions"]
             gripper_width = self.robot.call("get_gripper_width")["gripper_width"]
+            # create stubs till I integrate with real robot state
+            # robot_state = np.zeros(7)  # 7-DOF robot arm
+            # gripper_width = 1.0  # Fully open
 
             # Initialize depth patch renderer if needed
             if self.depth_patch_renderer is None:
                 from depth_patch_renderer_session.visual_patch_utils import DepthPatchRenderer
-                self.depth_patch_renderer = DepthPatchRenderer(
+                self.depth_patch_renderer = DepthPatchRenderer( # using the cad model from the scene
                     scene_xml_path=self.cfg.rendering.mujoco_scene,
-                    cad_model_path=self.cfg.cad.model_path,
                     render_width=self.cfg.rendering.width,
                     render_height=self.cfg.rendering.height
                 )
-
             # Render depth patches for left and right DIGIT sensors
             depth_patches = self.depth_patch_renderer.render_frame(
                 object_pose=pose,
@@ -676,7 +672,7 @@ class staticGraspingEvaluationPipeline:
                 return None
 
             predicted_signals = {}
-
+            # TODO:: contact_depth_patches is a renderer object not a dict
             for side, depth_patch in contact_depth_patches.items():
                 if depth_patch is None:
                     predicted_signals[side] = None
@@ -979,15 +975,13 @@ def create_default_config(config_path: str):
         },
         'digit': {
             'serials': ['D20866', 'D20955']
-            # 'serials': ['D20866']
-            # 'serials': ['D20955']
         },
         'sam3': {
             'text_prompt': 'object',
             'pipeline_cfg': '/home/epon04yc/ontouch/sam/src/checkpoints/hf/pipeline.yaml'
         },
         'cad': {
-            'model_path': '/path/to/object_model.obj',
+            'model_path': '/home/epon04yc/ontouch/collection/interactive_controller_records/Strawberry_2/extracted_recording_1770006113/sam3d_outputs/frame_0924/mesh.obj',
             'scale': 0.001  # Convert mm to m
         },
         'icp': {
