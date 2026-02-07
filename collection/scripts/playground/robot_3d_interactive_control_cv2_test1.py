@@ -320,7 +320,6 @@ class RobotInteractiveController:
                     gt_mesh = o3d.io.read_triangle_mesh(self.gt_mesh_path)
                     vertices = np.asarray(gt_mesh.vertices)
                     vertices /= 1000.0  # Convert from mm to meters
-                    # vertices *= 0.2     # Scale down to 20% of original size
                     gt_mesh.vertices = o3d.utility.Vector3dVector(vertices)
                     gt_mesh.compute_vertex_normals()
                     
@@ -567,7 +566,6 @@ class RobotInteractiveController:
                     depth_scale_param = 1000.0  # D435 depth is in mm 
                 elif cam == "rs_D405":
                     depth_scale_param = 10000.0  # D405 depth is in 0.1mm
-                
                 reconstructor_dict[cam] = pose_reconstructor.update(
                     color,
                     depth,
@@ -677,7 +675,12 @@ class RobotInteractiveController:
         # display only with cotracker frequency if it is initialized, otherwise display with the camera frequency
         if self.co_tracker_tracking_mode and self.cotracker.has_model:
             if self.display_image_tracker is not None:
-                cv2.imshow(self.main_window, self.display_image_tracker)
+                # overlay display image on the co-tracker output with 50% opacity
+                alpha = 0.5
+                display_image = cv2.addWeighted(
+                    display_image, alpha, self.display_image_tracker, 1 - alpha, 0)
+                
+                cv2.imshow(self.main_window, display_image)
         else:
             cv2.imshow(self.main_window, display_image)
 

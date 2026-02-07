@@ -62,6 +62,7 @@ class OnlinePoseTracker:
         if self.downsample and len(out.points) > 0:
             out = out.voxel_down_sample(self.voxel_size)
         if len(out.points) < self.min_points:
+            print("OnlinePoseTracker: Not enough points after downsampling.")
             return None
         if not out.has_normals():
             out.estimate_normals(
@@ -94,6 +95,7 @@ class OnlinePoseTracker:
             target_length = np.asarray(target.points).shape[0]
             if raw_corres[:, 1].max() >= target_length or raw_corres[:, 0].max() >= source_length:
                 logger.warning("Invalid correspondence indices.")
+                print("Invalid correspondence indices.")
                 return None
             # if raw_corres[0][1] !=0 and raw_corres[1][1] !=1:
             #     breakpoint()
@@ -108,7 +110,7 @@ class OnlinePoseTracker:
             transformation = np.eye(4)
             transformation[:3, :3] = R
             transformation[:3, 3] = t + target_center - R @ source_center
-
+            print("Used provided correspondences for registration, found fitness:", reg.fitness)
             return reg, transformation
         else:
             # # standard point-to-plane ICP
@@ -170,7 +172,6 @@ class SingleObjectPoseTracker(OnlinePoseTracker):
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
-
         if isinstance(target, o3d.geometry.TriangleMesh):
             target = target.sample_points_uniformly(sample_points)
         logger.info(f"preprocessing target with {len(target.points)} points")
@@ -186,6 +187,7 @@ class SingleObjectPoseTracker(OnlinePoseTracker):
         self,
         pcd_robot: o3d.geometry.PointCloud,
         raw_corres=None,
+        camera_name: Optional[str] = None,
     ) -> Tuple[np.ndarray, o3d.geometry.PointCloud, o3d.geometry.PointCloud, Dict[str, Any]]:
         """Align source → target and return (pose, source, target, metrics)."""
         # src = self._preprocess(pcd_robot)

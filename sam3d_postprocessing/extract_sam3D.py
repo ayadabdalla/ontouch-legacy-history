@@ -1,93 +1,52 @@
+"""
+Extract SAM3D features from RGB-D recordings.
+
+For each frame, builds a 3D pointmap from depth data using camera intrinsics,
+runs SAM3D inference on the masked object, and saves outputs as NPZ files.
+"""
+
+import argparse
 import os
+
 import cv2
 import numpy as np
+import open3d as o3d
 import torch
 from omegaconf import OmegaConf
-from notebook.inference import Inference, load_single_mask
-import open3d as o3d
-cfg = OmegaConf.load("../collection/config/interactive_controller_cfg.yaml")
-PIPELINE_CFG = "/home/opid30up/sam-3d-objects/checkpoints/hf-download/checkpoints/pipeline.yaml"
 
-sam3d = Inference(
-    PIPELINE_CFG,
-    compile=False,
-)
-camlist = ["orbbec", "rs_D405", "rs_D435"]
-cam = camlist[int(input("Press the camera type (0: orbbec, 1: rs_D405, 2: rs_D435): "))]
-
-fx = cfg.CAMERA_INTRINSICS[cam].fx
-fy = cfg.CAMERA_INTRINSICS[cam].fy
-cx = cfg.CAMERA_INTRINSICS[cam].cx
-cy = cfg.CAMERA_INTRINSICS[cam].cy
-
-print("SAM3D Initialized")
-
-# change the path accordingly for every recording
-BASE_DIR = "/home/opid30up/ontouch/data/soft_objects/Strawberry_0/extracted_recording_1763481457"
-
-RGB_DIR = os.path.join(BASE_DIR, "orbbec_color_images")
-DEPTH_PATH = os.path.join(BASE_DIR, "orbbec_depth_data", "orbbec_depth_data.npy")
-MASK_PATH  = os.path.join(BASE_DIR, "segmentation_masks", "segmentation_masks.npy")
-
-OUT_DIR = os.path.join(BASE_DIR, "without_pointmap/sam3D_output")
-os.makedirs(OUT_DIR, exist_ok=True)
-
-depth_all = np.load(DEPTH_PATH, allow_pickle=True)
-mask_all  = np.load(MASK_PATH, allow_pickle=True)
-
-print(f"number of depth frames: {len(depth_all)}")
-print(f"number of mask frames: {len(mask_all)}")
+from notebook.inference import Inference
 
 
-DEPTH_SCALE = 1000.0    # Orbbec depth: mm → meters   ##need to change
+CAMERA_OPTIONS = ["orbbec", "rs_D405", "rs_D435"]
+DEPTH_SCALE_MM_TO_M = 1000.0
+MAX_DEPTH_M = 3.0
 
-rgb_files = sorted(
-    f for f in os.listdir(RGB_DIR)
-    if f.endswith((".png", ".jpg", ".jpeg"))
-)
 
-processed = 0
-skipped = 0
+def to_numpy(x):
+    """Convert torch tensor to numpy array."""
+    if torch.is_tensor(x):
+        return x.detach().cpu().numpy()
+    return x
 
-# MAIN LOOP 
-for idx, fname in enumerate(rgb_files):
-    if idx<= 253:
-        continue
-    frame_id = os.path.splitext(fname)[0]
 
-    out_path = os.path.join(OUT_DIR, frame_id + ".npz")
-    if os.path.exists(out_path):
-        skipped += 1
-        continue
+def build_pointmap(depth, mask, fx, fy, cx, cy, depth_scale=DEPTH_SCALE_MM_TO_M, max_depth=MAX_DEPTH_M):
+    """
+    Build a 3D pointmap from depth image using pinhole camera model.
 
-    rgb_path = os.path.join(RGB_DIR, fname)
-    rgb_bgr = cv2.imread(rgb_path)
-    if rgb_bgr is None:
-        skipped += 1
-        continue
-    rgb = cv2.cvtColor(rgb_bgr, cv2.COLOR_BGR2RGB)
+    Args:
+        depth: Depth image (H, W) in millimeters
+        mask: Binary mask (H, W) for the object of interest
+        fx, fy, cx, cy: Camera intrinsic parameters
+        depth_scale: Factor to convert depth to meters
+        max_depth: Maximum valid depth in meters
 
-    depth = depth_all[idx]
-    mask_dict = mask_all[idx]
-    mask = mask_dict.get("orbbec", None)
-
-    if (
-        mask is None
-        or not isinstance(mask, np.ndarray)
-        # or mask.ndim != 2
-        # or not mask.any()
-    ):
-        skipped += 1
-        continue
-
-    mask = mask.astype(bool)
-    # print(depth.astype(np.float32) )
-
-    #  BUILD POINTMAP 
-    z = depth.astype(np.float32) / DEPTH_SCALE
+    Returns:
+        pointmap: (H, W, 3) array with XYZ coordinates, NaN for invalid pixels
+    """
+    z = depth.astype(np.float32) / depth_scale
     z[~np.isfinite(z)] = 0.0
     z[z <= 0.0] = 0.0
-    z[z > 3.0] = 0.0
+    z[z > max_depth] = 0.0
 
     H, W = z.shape
     u, v = np.meshgrid(np.arange(W), np.arange(H))
@@ -98,60 +57,164 @@ for idx, fname in enumerate(rgb_files):
     pointmap = np.stack([x, y, z], axis=-1)
     pointmap[~mask] = np.nan
     pointmap[z == 0] = np.nan
-    
-    valid_points = np.isfinite(pointmap[..., 2]) & mask
-    if not np.any(valid_points):
-        skipped += 1
-        continue
 
-    valid_points = pointmap.view(np.ndarray)
-    valid_points = valid_points.reshape(-1, 3)
-    valid_points = valid_points[~np.isnan(valid_points).any(axis=1)] 
+    return pointmap
+
+
+def save_point_cloud(pointmap, output_path):
+    """Save valid points from pointmap as PLY file."""
+    points = pointmap.reshape(-1, 3)
+    valid_points = points[~np.isnan(points).any(axis=1)]
 
     pcd = o3d.geometry.PointCloud()
-    # breakpoint()
     pcd.points = o3d.utility.Vector3dVector(valid_points)
+    o3d.io.write_point_cloud(output_path, pcd)
 
-    # Save the point cloud to a PLY file
-    o3d.io.write_point_cloud(f"point_cloud/output_pointcloud {idx}.ply", pcd)
-    # pointmap = torch.from_numpy(pointmap).float()
 
-    pointmap_t = torch.from_numpy(pointmap).float()
+def process_recording(
+    base_dir,
+    camera,
+    pipeline_cfg,
+    controller_cfg_path,
+    start_idx=0,
+    save_pointclouds=False,
+):
+    """
+    Process all frames in a recording directory.
 
-    # SAM3D 
-    # with torch.no_grad():
-    # from notebook.inference import Inference, ready_gaussian_for_video_rendering, render_video, load_image, load_single_mask, display_image, make_scene, interactive_visualizer
-    # PATH = "/home/opid30up/sam-3d-objects/notebook"
-    # IMAGE_PATH = f"{PATH}/images/shutterstock_stylish_kidsroom_1640806567/image.png"
-    # IMAGE_NAME = os.path.basename(os.path.dirname(IMAGE_PATH))
-    # image = load_image(IMAGE_PATH)
-    # mask = load_single_mask(os.path.dirname(IMAGE_PATH), index=14) 
-    sam_out = sam3d(
-            image=rgb,
-            mask=mask,
-            # seed=0,
-            pointmap=pointmap_t,
-        )
-    # sam_out = sam3d(
-    #         image=image,
-    #         mask=mask,
-    #         seed=0,
-    #     )
+    Args:
+        base_dir: Path to extracted recording directory
+        camera: Camera type (orbbec, rs_D405, rs_D435)
+        pipeline_cfg: Path to SAM3D pipeline config
+        controller_cfg_path: Path to controller config with camera intrinsics
+        start_idx: Frame index to start processing from
+        save_pointclouds: Whether to save intermediate PLY point clouds
+    """
+    cfg = OmegaConf.load(controller_cfg_path)
+    fx = cfg.CAMERA_INTRINSICS[camera].fx
+    fy = cfg.CAMERA_INTRINSICS[camera].fy
+    cx = cfg.CAMERA_INTRINSICS[camera].cx
+    cy = cfg.CAMERA_INTRINSICS[camera].cy
 
-    # breakpoint()
-    def to_numpy(x):
-        if torch.is_tensor(x):
-            return x.detach().cpu().numpy()
-        return x
-    
-    sam_out_np = {k: to_numpy(v) for k, v in sam_out.items()}
+    sam3d = Inference(pipeline_cfg, compile=False)
+    print("SAM3D initialized")
 
-    out_path = os.path.join(OUT_DIR, frame_id + ".npz")
-    np.savez_compressed(out_path, **sam_out_np)
-   
-    processed += 1
-    print(f"[SAM3D] frame {idx:04d}")
+    rgb_dir = os.path.join(base_dir, f"{camera}_color_images")
+    depth_path = os.path.join(base_dir, f"{camera}_depth_data", f"{camera}_depth_data.npy")
+    mask_path = os.path.join(base_dir, "segmentation_masks", "segmentation_masks.npy")
+    out_dir = os.path.join(base_dir, "sam3D_output")
 
-print(f"Processed frames : {processed}")
-print(f"Skipped frames   : {skipped}")
-print(f"Output folder    : {OUT_DIR}")
+    os.makedirs(out_dir, exist_ok=True)
+    if save_pointclouds:
+        pcd_dir = os.path.join(base_dir, "point_clouds")
+        os.makedirs(pcd_dir, exist_ok=True)
+
+    depth_all = np.load(depth_path, allow_pickle=True)
+    mask_all = np.load(mask_path, allow_pickle=True)
+
+    print(f"Depth frames: {len(depth_all)}")
+    print(f"Mask frames: {len(mask_all)}")
+
+    rgb_files = sorted(
+        f for f in os.listdir(rgb_dir)
+        if f.endswith((".png", ".jpg", ".jpeg"))
+    )
+
+    processed = 0
+    skipped = 0
+
+    for idx, fname in enumerate(rgb_files):
+        if idx < start_idx:
+            continue
+
+        frame_id = os.path.splitext(fname)[0]
+        out_path = os.path.join(out_dir, f"{frame_id}.npz")
+
+        if os.path.exists(out_path):
+            skipped += 1
+            continue
+
+        rgb_bgr = cv2.imread(os.path.join(rgb_dir, fname))
+        if rgb_bgr is None:
+            skipped += 1
+            continue
+        rgb = cv2.cvtColor(rgb_bgr, cv2.COLOR_BGR2RGB)
+
+        depth = depth_all[idx]
+        mask_dict = mask_all[idx]
+        mask = mask_dict.get(camera, None)
+
+        if mask is None or not isinstance(mask, np.ndarray):
+            skipped += 1
+            continue
+
+        mask = mask.astype(bool)
+        pointmap = build_pointmap(depth, mask, fx, fy, cx, cy)
+
+        valid_mask = np.isfinite(pointmap[..., 2]) & mask
+        if not np.any(valid_mask):
+            skipped += 1
+            continue
+
+        if save_pointclouds:
+            pcd_path = os.path.join(pcd_dir, f"{frame_id}.ply")
+            save_point_cloud(pointmap, pcd_path)
+
+        pointmap_t = torch.from_numpy(pointmap).float()
+        sam_out = sam3d(image=rgb, mask=mask, pointmap=pointmap_t)
+
+        sam_out_np = {k: to_numpy(v) for k, v in sam_out.items()}
+        np.savez_compressed(out_path, **sam_out_np)
+
+        processed += 1
+        print(f"[SAM3D] frame {idx:04d}")
+
+    print(f"\nProcessed: {processed}")
+    print(f"Skipped: {skipped}")
+    print(f"Output: {out_dir}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Extract SAM3D features from RGB-D recordings")
+    parser.add_argument("base_dir", help="Path to extracted recording directory")
+    parser.add_argument(
+        "--camera", "-c",
+        choices=CAMERA_OPTIONS,
+        default="orbbec",
+        help="Camera type (default: orbbec)"
+    )
+    parser.add_argument(
+        "--pipeline-cfg",
+        default="/home/opid30up/sam-3d-objects/checkpoints/hf-download/checkpoints/pipeline.yaml",
+        help="Path to SAM3D pipeline config"
+    )
+    parser.add_argument(
+        "--controller-cfg",
+        default="../collection/config/interactive_controller_cfg.yaml",
+        help="Path to controller config with camera intrinsics"
+    )
+    parser.add_argument(
+        "--start-idx", "-s",
+        type=int,
+        default=0,
+        help="Frame index to start processing from"
+    )
+    parser.add_argument(
+        "--save-pointclouds",
+        action="store_true",
+        help="Save intermediate PLY point clouds"
+    )
+    args = parser.parse_args()
+
+    process_recording(
+        base_dir=args.base_dir,
+        camera=args.camera,
+        pipeline_cfg=args.pipeline_cfg,
+        controller_cfg_path=args.controller_cfg,
+        start_idx=args.start_idx,
+        save_pointclouds=args.save_pointclouds,
+    )
+
+
+if __name__ == "__main__":
+    main()

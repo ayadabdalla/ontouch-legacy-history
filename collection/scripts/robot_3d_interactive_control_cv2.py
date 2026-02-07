@@ -148,7 +148,7 @@ class RobotInteractiveController:
         self.gripper_state: bool = True
         self.running: bool = False
         self.current_color_image: Optional[np.ndarray] = None
-        self.active_camera: str = "orbbec"
+        self.active_camera: str = "rs_D405"
 
         # Camera images
         self.camera_images: Dict[str, np.ndarray] = {}
@@ -406,7 +406,11 @@ class RobotInteractiveController:
                     width,
                     height,
                 )
-                if cam == "orbbec": #TODO:: currently using only orbbec for sam3d reconstruction
+                print(f"Initializing SAM3D reconstructor for camera: {cam}")
+                print(f"Using intrinsics: {cam_int['fx']}, {cam_int['fy']}, {cam_int['cx']}, {cam_int['cy']}")
+                print(f"Using extrinsics: {self.camera_extrinsics[cam]}")
+                print(width, height)
+                if cam == "rs_D405": #TODO:: currently using only orbbec for sam3d reconstruction
                     self.sam3d_reconstructors[cam] = SAM3DReconstructor(
                         pipeline_cfg_path=self.cfg.sam3_cfg.sam3d_pipeline_cfg,
                         camera_name=cam,
@@ -542,6 +546,7 @@ class RobotInteractiveController:
                 if self.active_camera == "orbbec":
                     self.current_depth_data = depth_data
                     self.current_color_image = color_image.copy()
+            
 
         # Process RealSense cameras
         if self.enable_realsense:
@@ -670,8 +675,8 @@ class RobotInteractiveController:
                 rgb = self.camera_images.get(cam)
                 mask = self.masks.get(cam)
                 depth = self.camera_depth_data.get(cam)
-                orbbec_depth_scale  = 1000 # TODO:: this is hardcoded assuming depth in mm for orbbec
-
+                # orbbec_depth_scale  = 1000 # TODO:: this is hardcoded assuming depth in mm for orbbec
+                rs_D405_depth_scale = 10000 # TODO:: this is hardcoded assuming depth in 0.1mm for rs d405
                 if rgb is None or mask is None:
                     continue
 
@@ -680,12 +685,11 @@ class RobotInteractiveController:
                         color=rgb,
                         mask=mask,
                         depth=depth,
-                        depth_scale= orbbec_depth_scale,
+                        depth_scale= rs_D405_depth_scale,
             
                     )
                     self.current_sam3d_outputs[cam] = sam3d_out
                     self.current_sam3d_valid = True
-
                 except Exception as e:
                     print(f"[SAM3D] Failed on camera {cam}: {e}")
                     self.current_sam3d_outputs[cam] = np.nan
@@ -1880,6 +1884,8 @@ class RobotInteractiveController:
             object_name = cfg.object_name  
 
             # Find all existing Strawberry folders
+            if not os.path.exists(save_dir):
+                os.makedirs(save_dir, exist_ok=True)
             existing_dirs = [d for d in os.listdir(save_dir) if d.startswith(object_name)]
             if existing_dirs:
                 # Sort numerically
@@ -1942,7 +1948,8 @@ class RobotInteractiveController:
                 print(f"Error enabling guiding mode: {e}")
 
         # Clean up Orbbec pipeline
-        self.orbbec_camera.stop_stream()
+        if self.enable_orbbec and self.orbbec_camera:
+            self.orbbec_camera.stop_stream()
 
         # Clean up RealSense cameras
         for rs_camera in self.realsense_cameras.values():
