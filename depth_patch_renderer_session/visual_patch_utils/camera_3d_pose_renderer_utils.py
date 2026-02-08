@@ -3,21 +3,30 @@ from depth_patch_renderer_session.visual_patch_utils.math_renderer_utils import 
 import logging
 
 def parse_orbbec_pose(payload, CAMERA_TO_WORLD):
+    """
+    if camera to world is none, assume input is already in world frame
+    """
     val = payload
     if isinstance(val, (list, tuple)) or (isinstance(val, np.ndarray) and val.dtype == object):
-        if len(val) == 2:
+        if len(val) == 2: # maybe [T, {fitness:..., success:..., ...}]
             T = np.asarray(val[0])
             if T.shape == (4, 4):
-                Tw = CAMERA_TO_WORLD @ T
+                if CAMERA_TO_WORLD is None:
+                    Tw = T
+                else:
+                    Tw = CAMERA_TO_WORLD @ T
                 R, t = Tw[:3, :3], Tw[:3, 3]
                 return t, rmat_to_quat_wxyz(R)
             else:
                 logging.warning("orbbec[0] not 4x4 (shape %s); skipping", getattr(T, "shape", None))
                 return None, None
-        try:
+        try: # maybe directly a 4x4 array
             T = np.asarray(val)
             if T.shape == (4, 4):
-                Tw = CAMERA_TO_WORLD @ T
+                if CAMERA_TO_WORLD is None:
+                    Tw = T
+                else:                    
+                    Tw = CAMERA_TO_WORLD @ T
                 R, t = Tw[:3, :3], Tw[:3, 3]
                 return t, rmat_to_quat_wxyz(R)
         except Exception:
@@ -36,19 +45,97 @@ def parse_orbbec_pose(payload, CAMERA_TO_WORLD):
             return None, None
 
         if T.shape == (4, 4):
-            Tw = CAMERA_TO_WORLD @ T
+            if CAMERA_TO_WORLD is None:
+                Tw = T
+            else:
+                Tw = CAMERA_TO_WORLD @ T
             R, t = Tw[:3, :3], Tw[:3, 3]
             return t, rmat_to_quat_wxyz(R)
         return None, None
 
-    T = np.asarray(val)
+    T = np.asarray(val) # not a list/tuple/dict, or np.ndarray of objects try to parse directly as array
     if T.shape == (4, 4):
-        Tw = CAMERA_TO_WORLD @ T
+        if CAMERA_TO_WORLD is None:
+            Tw = T
+        else:
+            Tw = CAMERA_TO_WORLD @ T
         R, t = Tw[:3, :3], Tw[:3, 3]
         return t, rmat_to_quat_wxyz(R)
 
     return None, None
 
+def load_sam3d_poses(recon_path, recon_keys, camera_to_world: None):
+    """
+    Returns:
+        poses_by_key[key][t] = (p, q, fitness, meta)
+        T = number of frames (dense timeline length)
+    """
+
+    poses_by_key = {k: [] for k in recon_keys}
+
+    try:
+        recon = np.load(recon_path, allow_pickle=True)
+    except Exception as e:
+        logging.warning("Failed to load reconstructor poses: %s", e)
+        return poses_by_key, 0
+
+    # SAM3D output is stored as a dict: frame_index -> output
+    try:
+        sam_dict = recon.item()
+    except Exception:
+        logging.warning("Recon file is not a SAM3D dict.")
+        return poses_by_key, 0
+
+    # ---- convert frame keys to int safely ----
+    frame_map = {}
+    for k, v in sam_dict.items():
+        try:
+            frame_map[int(k)] = v
+        except Exception:
+            continue
+
+    if not frame_map:
+        logging.warning("No valid SAM3D frames found.")
+        return poses_by_key, 0
+
+    max_frame = max(frame_map.keys())
+
+    # ---- build dense timeline with None for missing frames ----
+    for t in range(max_frame + 1):
+        entry = frame_map.get(t, None)
+
+        for key in recon_keys:
+            # defaults: NO POSE for this frame
+            p = None
+            q = None
+            fitness = float("nan")
+            meta = {"success":False} 
+
+            # SAM3D pose exists for this frame
+            if entry is not None and isinstance(entry, dict):
+                if "pose_matrix" in entry:
+                    payload = {
+                        "T": entry["pose_matrix"],
+                        "fitness": -1.0, # dummy fitness
+                        "success": False, # dummy success
+                    }
+
+                    p, q = parse_orbbec_pose(payload, camera_to_world) # TODO: orbbec format
+
+                    if p is not None and q is not None:
+                        meta = {"success": True} # mark success if pose parsed
+
+            poses_by_key[key].append((p, q, fitness, meta))
+
+    T = max((len(v) for v in poses_by_key.values()), default=0) # length of longest object trajectory per key(camera)
+
+    logging.info(
+        "Loaded SAM3D recon poses (frames=%d, keys=%s)",
+        T,
+        list(poses_by_key.keys())
+    )
+
+    return poses_by_key, T
 
 def load_recon_poses(recon_path, recon_keys, camera_to_world):
     """

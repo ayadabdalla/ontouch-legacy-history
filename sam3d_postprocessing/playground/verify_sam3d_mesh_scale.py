@@ -22,7 +22,7 @@ raw_size = np.array([raw_size_x, raw_size_y, raw_size_z])
 
 # Load pose (scale)
 pose = np.load(POSE_PATH, allow_pickle=True)
-scale = pose["scale"]
+scale = pose["scale"] # TODO: confirm variable name, is pose the full sam3d output?
 
 # Handle scalar vs vector scale
 if np.isscalar(scale) or scale.shape == ():

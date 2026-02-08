@@ -186,6 +186,7 @@ class SingleObjectPoseTracker(OnlinePoseTracker):
         self,
         pcd_robot: o3d.geometry.PointCloud,
         raw_corres=None,
+        camera_name: Optional[str] = None,
     ) -> Tuple[np.ndarray, o3d.geometry.PointCloud, o3d.geometry.PointCloud, Dict[str, Any]]:
         """Align source → target and return (pose, source, target, metrics)."""
         # src = self._preprocess(pcd_robot)
