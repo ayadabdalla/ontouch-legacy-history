@@ -56,17 +56,17 @@ def main():
                 extracted_folder_path = os.path.join(root, dir)
                 # Check if there's a corresponding extracted_ folder
                 if os.path.isdir(f"{extracted_folder_path}/cam_renders"):
-                    # if the directory is not empty,
-                    if os.listdir(f"{extracted_folder_path}/cam_renders"):
+                    if len(os.listdir(f"{extracted_folder_path}/cam_renders")) > 0: #don't overwrite if cam_renders already has content
                         continue
+                os.makedirs(os.path.join(extracted_folder_path, "cam_renders"), exist_ok=True)
                 if os.path.isdir(extracted_folder_path):
                     file_names.append(extracted_folder_path)
 
     # sort file names
     file_names.sort()
-    for file_name in file_names:
+    for recording_idx, file_name in enumerate(file_names):
         cfg.TRAJ_PATH = os.path.join(file_name, "robot_joint_states/robot_joint_states.npy")
-        cfg.RECON_PATH = os.path.join(file_name, "sam3D_output_orbbec/sam3D_all_frames.npy")
+        cfg.RECON_PATH = os.path.join(file_name, "reconstructor_output/reconstructor_output.npy")
 
         # strawberry_mesh_path = os.path.join(
         #     file_name,
@@ -75,27 +75,29 @@ def main():
         #     "best_mesh_from_mesh.obj",
         # )
 
-        strawberry_mesh_path = os.path.join(file_name, "sam3D_output_orbbec","mesh.obj")
+        recording_name = os.path.basename(file_name)
 
+        # Extract index from folder name (assumes Strawberry_<idx> mapping)
 
+        strawberry_base_dir = os.path.join(
+            os.path.dirname(collection_dir),  # /home/opid30up/ontouch/data
+            f"Strawberry_{recording_idx}"
+        )
 
-        # if not os.path.isfile(strawberry_mesh_path):
-        #     logging.warning("Strawberry mesh not found: %s", strawberry_mesh_path)
-        #     continue
+        strawberry_mesh_path = os.path.join(strawberry_base_dir, "mesh.obj")
+        scale_path = os.path.join(strawberry_base_dir, "pose.npz")
 
-        # scale_path = os.path.join(
-        #     file_name,
-        #     "sam3D_output_orbbec",
-        #     "best_mesh",
-        #     "best_scale.npy",
-        # )
+        if not os.path.isfile(strawberry_mesh_path):
+            raise FileNotFoundError(f"Strawberry mesh not found: {strawberry_mesh_path}")
 
-        # if not os.path.isfile(scale_path):
-        #     logging.warning("Scale file not found: %s", scale_path)
-        #     continue
+        if not os.path.isfile(scale_path):
+            raise FileNotFoundError(f"Strawberry scale not found: {scale_path}")
 
-    
-        scale_path = os.path.join(file_name, "sam3D_output_orbbec","pose.npz")
+        logging.info(
+            "Using strawberry %d for recording %s",
+            recording_idx,
+            recording_name,
+        )
 
         scale = np.load(scale_path, allow_pickle=True)
         scale = scale["scale"]
@@ -154,7 +156,47 @@ def main():
         ROLLOUT_POLICY = str(getattr(cfg, "ROLLOUT_POLICY", "ALL_FULL")).upper()
 
         logging.info("Loading reconstructor poses: %s", cfg.RECON_PATH)
-        poses_by_key, Tr = load_recon_poses(cfg.RECON_PATH, RECON_KEYS, cfg.CAMERA_TO_WORLD)
+        A_inverse = np.load("/home/opid30up/ontouch/calibration/data/orbbec_06_11/robotbase_camera_transform_orbbec_06_11_fr4.npy",allow_pickle=True)
+        A_inverse = np.linalg.inv(A_inverse)
+        B = np.load("/home/opid30up/ontouch/calibration/data/orbbec_08_02_1/robotbase_camera_transform_orbbec_08_02_1_fr4.npy",allow_pickle=True)
+        poses_by_key, Tr = load_recon_poses(cfg.RECON_PATH, RECON_KEYS, np.dot(B, A_inverse))
+
+        # rmse_thresholds = {}
+        # valid_frames_by_key = {}
+
+        for key in RECON_KEYS:
+            poses = poses_by_key[key]
+
+            rmses = np.array([
+                meta.get("rmse", np.nan)
+                for (_, _, _, meta) in poses
+            ])
+
+            valid_rmse_mask = np.isfinite(rmses)  #removing the frame with infinite values
+
+            if np.sum(valid_rmse_mask) == 0:
+                logging.warning("No valid RMSE values for key %s", key)
+                # invalidate everything
+                for t in range(len(poses)):
+                    _, _, _, meta = poses[t]
+                    poses[t] = (None, None, float("nan"), meta)
+                continue
+
+            rmse_threshold = np.percentile(rmses[valid_rmse_mask], 50)  #we can change the percentile based on number of frames getting filtered
+
+            for t in range(len(poses)):
+                if not np.isfinite(rmses[t]) or rmses[t] > rmse_threshold:  #filtering the frames based on selected threshold
+                    _, _, _, meta = poses[t]
+                    poses[t] = (None, None, float("nan"), meta)
+
+            logging.info(
+                "RMSE filter for %s: threshold=%.6f | kept %d / %d frames",
+                key,
+                rmse_threshold,
+                np.sum(rmses <= rmse_threshold),
+                len(poses),
+            )
+
 
         # Set up renderer & output folder
         out_dir = os.path.join(recording_root_from_traj(cfg.TRAJ_PATH), "cam_renders")
@@ -211,6 +253,8 @@ def main():
         if frame_dt is None:
             frame_dt = 1.0 / 30.0
             logging.info("Frame Δt fallback: %.6f s (30.000 Hz).", frame_dt)
+        frame_dt = 1.0/60.0 # TODO: hardcoded maximum frequency with dt almost equals to zero
+        print("Overriding frame_dt to %.6f s (%.3f Hz) for testing.", frame_dt, 1.0/frame_dt)
 
         # ---- rollout -> saving toggle ----
         if ROLLOUT_POLICY == "ALL_FULL":
@@ -220,8 +264,8 @@ def main():
         else:
             rollout_ready = all(series_is_fully_valid(poses_by_key[k]) for k in RECON_KEYS)  # default
 
-        # saving_enabled = bool(rollout_ready)
-        saving_enabled = True # FORCE saving for all sessions
+        saving_enabled = bool(rollout_ready)
+        # saving_enabled = True # FORCE saving for all sessions
         logging.info("Rollout policy=%s | saving_enabled=%s", ROLLOUT_POLICY, saving_enabled)
 
         # ----- frame loop -----
@@ -314,7 +358,17 @@ def main():
                             iio.imwrite(rgb_path, rgb)
 
                             # Save depth (uint16 mm)
-                            depth_mm = np.clip(depth_m * 1000.0, 0, 65535).astype(np.uint16)
+                            # Replace invalid depth values
+                            depth_m_clean = np.nan_to_num(
+                                depth_m,
+                                nan=0.0,
+                                posinf=0.0,
+                                neginf=0.0
+                            )
+
+                            # Convert meters → millimeters → uint16
+                            depth_mm = np.clip(depth_m_clean * 1000.0, 0, 65535).astype(np.uint16)
+
                             iio.imwrite(depth_path, depth_mm)
 
                             cam_rgb_paths[cam_name] = rgb_path
@@ -347,7 +401,7 @@ def main():
 
                 viewer.sync()
 
-                if now - last_log > 1.0:
+                if now - last_log > frame_dt:
                     last_log = now
                     logging.info(
                         "q=%+.3f | grip=%.1f | pose_from=%s | fitness=%s | success=%s | saving=%s",
@@ -361,6 +415,7 @@ def main():
                 # TODO:: break when the trajectory is done, don't loop forever
                 if iq == Tq - 1:
                     logging.info("End of trajectory reached.")
+                    viewer.close()
                     break  # end of while viewer.is_running()
 
         # ---- Write manifest to NPZ ----

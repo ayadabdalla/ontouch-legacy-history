@@ -118,7 +118,7 @@ class OrbbecCamera(CameraInterface):
         d = aligned.get_depth_frame()
         if c is None or d is None:
             return None, None, None
-        depth_scale = d.get_depth_scale() * 1000 # TODO:: currently api returns the value 1 (it assumes we want the depth output in mm)
+        depth_scale = d.get_depth_scale()# TODO:: currently api returns the value 1 (it assumes we want the depth output in mm)
 
         # color conversion
         color = frame_to_bgr_image(c)
