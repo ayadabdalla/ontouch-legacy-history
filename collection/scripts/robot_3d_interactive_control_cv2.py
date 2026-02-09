@@ -34,7 +34,7 @@ from threeDPerception.Onlineo3d_viewer import ContinuousO3DViewer
 from threeDPerception.utils import make_o3d_intrinsics
 from threeDPerception.reference_index_picker import pick_reference_indices_on_geometry
 from sam.src.sam2_class import SAM2Segmentator
-from sam.src.sam3d_class import SAM3DReconstructor
+# SAM3DReconstructor is conditionally imported when enable_sam3d is True
 
 # device libraries
 from digit_interface import Digit
@@ -79,6 +79,7 @@ class RobotInteractiveController:
         self.enable_sam2 = self.cfg.enable_sam2
         self.enable_force_controller = self.cfg.enable_force_controller
         self.enable_reconstruction_viewer = self.cfg.enable_reconstruction_viewer
+        self.enable_sam3d = self.cfg.get("enable_sam3d", False)
 
         # Devices configurations
         self.robot_url = self.cfg.robot_url
@@ -97,7 +98,7 @@ class RobotInteractiveController:
         self.masks: Dict[str, np.ndarray] = {}
         self.mask_centroid: Optional[Tuple[int, int]] = None
         ## SAM3D reconstruction
-        self.sam3d_reconstructors: Dict[str, SAM3DReconstructor] = {} 
+        self.sam3d_reconstructors: Dict[str, object] = {}
         self.current_sam3d_outputs = {}
         self.current_sam3d_valid = False  #check with Abdullah about sam3 on 3 cameras
         ## Force controller
@@ -189,7 +190,7 @@ class RobotInteractiveController:
                 "active_camera": [],
                 "segmentation_masks": [],
                 "segmentation_points": [],
-                "sam3d_outputs": [],
+                **({"sam3d_outputs": []} if self.enable_sam3d else {}),
                 "metadata": {},
             }
             if self.enable_recording
@@ -395,26 +396,29 @@ class RobotInteractiveController:
             )
 
             # Initialize SAM3D reconstructors
-            for cam in cam_list:
-                cam_int = self.cfg.CAMERA_INTRINSICS[cam]
-                width, height = self.cfg.CAMERA_RESOLUTIONS[cam]
-                intrinsics = make_o3d_intrinsics(
-                    cam_int["fx"],
-                    cam_int["fy"],
-                    cam_int["cx"],
-                    cam_int["cy"],
-                    width,
-                    height,
-                )
-                if cam == "orbbec": #TODO:: currently using only orbbec for sam3d reconstruction
-                    self.sam3d_reconstructors[cam] = SAM3DReconstructor(
-                        pipeline_cfg_path=self.cfg.sam3_cfg.sam3d_pipeline_cfg,
-                        camera_name=cam,
-                        T_robot_camera=self.camera_extrinsics[cam], # Pass extrinsics for each camera
-                        compile=False, 
-                        intrinsics=intrinsics,
+            if self.enable_sam3d:
+                from sam.src.sam3d_class import SAM3DReconstructor
+
+                for cam in cam_list:
+                    cam_int = self.cfg.CAMERA_INTRINSICS[cam]
+                    width, height = self.cfg.CAMERA_RESOLUTIONS[cam]
+                    intrinsics = make_o3d_intrinsics(
+                        cam_int["fx"],
+                        cam_int["fy"],
+                        cam_int["cx"],
+                        cam_int["cy"],
+                        width,
+                        height,
                     )
-                break
+                    if cam == "orbbec": #TODO:: currently using only orbbec for sam3d reconstruction
+                        self.sam3d_reconstructors[cam] = SAM3DReconstructor(
+                            pipeline_cfg_path=self.cfg.sam3_cfg.sam3d_pipeline_cfg,
+                            camera_name=cam,
+                            T_robot_camera=self.camera_extrinsics[cam], # Pass extrinsics for each camera
+                            compile=False,
+                            intrinsics=intrinsics,
+                        )
+                    break
 
             print("Initialization complete!")
             return True
@@ -643,13 +647,7 @@ class RobotInteractiveController:
                 pose_reconstructor = self.pose_reconstructors[cam]
                 
                 # Determine correct depth_scale (units per meter)
-                # TODO::get from self.camera_depth_data_scale
-                if cam == "orbbec":
-                    depth_scale_param = 1000.0  # Orbbec depth is in mm
-                elif  cam == "rs_D435":
-                    depth_scale_param = 1000.0  # D435 depth is in mm 
-                elif cam == "rs_D405":
-                    depth_scale_param = 10000.0  # D405 depth is in 0.1mm
+                depth_scale_param = self.camera_depth_data_scale.get(cam, 1000.0)
                 
                 reconstructor_dict[cam] = pose_reconstructor.update(
                     color,
@@ -664,14 +662,14 @@ class RobotInteractiveController:
         self.current_frame_poses = reconstructor_dict
 
         # updates SAM3D outputs for orbbec camera (currently only one sam3dreconstructor is initialized)
-        if self.enable_sam2 and hasattr(self, "sam3d_reconstructors"):
+        if self.enable_sam3d and self.enable_sam2 and self.sam3d_reconstructors:
             for cam, sam3d in self.sam3d_reconstructors.items():
                 # Required inputs for inference
                 rgb = self.camera_images.get(cam)
                 mask = self.masks.get(cam)
                 depth = self.camera_depth_data.get(cam)
-                orbbec_depth_scale  = 1000 # TODO:: this is hardcoded assuming depth in mm for orbbec
-
+                depth_scale  = self.camera_depth_data_scale.get(cam, 1000.0)
+    
                 if rgb is None or mask is None:
                     continue
 
@@ -680,7 +678,7 @@ class RobotInteractiveController:
                         color=rgb,
                         mask=mask,
                         depth=depth,
-                        depth_scale= orbbec_depth_scale,
+                        depth_scale= depth_scale,
             
                     )
                     self.current_sam3d_outputs[cam] = sam3d_out
@@ -1047,7 +1045,7 @@ class RobotInteractiveController:
                     except:
                         self.recordings[f"digit{i+1}_frames"].append(None)
 
-                # record ONLY D435 camera
+                # record ONLY D435 camera when in force mode since it's the one used for force control and to save resources
                 if "rs_D435" in self.camera_images:
                     self.recordings["rsD435_color_images"].append(self.camera_images["rs_D435"])
                 else:
@@ -1105,17 +1103,18 @@ class RobotInteractiveController:
                 self.recordings["segmentation_masks"].append(None)
                 self.recordings["segmentation_points"].append(None)
             # Record SAM3D outputs
-            if self.current_sam3d_valid:
-                self.recordings["sam3d_outputs"].append(
-                    dict(self.current_sam3d_outputs)
-                )
-            else:
-                # As SAM3D too slow → append NaNs
-                nan_entry = {
-                    cam: np.nan
-                    for cam in self.sam3d_reconstructors.keys()
-                }
-                self.recordings["sam3d_outputs"].append(nan_entry)
+            if self.enable_sam3d:
+                if self.current_sam3d_valid:
+                    self.recordings["sam3d_outputs"].append(
+                        dict(self.current_sam3d_outputs)
+                    )
+                else:
+                    # As SAM3D too slow → append NaNs
+                    nan_entry = {
+                        cam: np.nan
+                        for cam in self.sam3d_reconstructors.keys()
+                    }
+                    self.recordings["sam3d_outputs"].append(nan_entry)
 
             # Record Orbbec data
             if "orbbec" in self.camera_images:
@@ -1311,10 +1310,7 @@ class RobotInteractiveController:
                 self.active_camera, np.eye(4)
             )
 
-            if self.active_camera == "orbbec":
-                scale = 1000.0  # TODO:: this is hardcoded, given Orbbec depth is in mm
-            elif self.active_camera == "rs_D435" or self.active_camera == "rs_D405":
-                scale = 1 / self.camera_depth_data_scale.get(self.active_camera, 1 / 1000.0)
+            scale = self.camera_depth_data_scale.get(self.active_camera)
             print(f"Using scale: {scale} for camera: {self.active_camera}")
 
             translation = [
@@ -1338,6 +1334,7 @@ class RobotInteractiveController:
             # Get current orientation
             current_pose = np.array(self.robot.call("get_pose_matrix")["pose_matrix"])
             rotation = current_pose[:3, :3]
+            # current_rotation = R.from_matrix(rotation).as_euler("xyz", degrees=False)
             current_rotation = rotation
 
             # if z-component smaller than 0.05 set it to 0.05
@@ -1607,7 +1604,8 @@ class RobotInteractiveController:
             current_pose = np.array(self.robot.call("get_pose_matrix")["pose_matrix"])
             current_translation = current_pose[:3, 3].copy()
             rotation = current_pose[:3, :3]
-            current_rotation = R.from_matrix(rotation).as_euler("xyz", degrees=False)
+            # current_rotation = R.from_matrix(rotation).as_euler("xyz", degrees=False)
+            current_rotation = rotation
 
             # ------- Step size adjustment hotkeys -------
             # sensible bounds (edit to taste)
@@ -1765,10 +1763,8 @@ class RobotInteractiveController:
                     self.active_camera, np.eye(4)
                 )
 
-                if self.active_camera == "orbbec":
-                    scale = 1000.0  #TODO:: hardcoded, assuming Orbbec depth is in mm
-                elif self.active_camera == "rs_D435" or self.active_camera == "rs_D405":
-                    scale = 1 / self.camera_depth_data_scale.get(self.active_camera, 1 / 1000.0)
+
+                scale =  self.camera_depth_data_scale.get(self.active_camera, 1000.0)
 
                 # Calculate 3D position
                 translation = [
@@ -1794,6 +1790,9 @@ class RobotInteractiveController:
                     self.robot.call("get_pose_matrix")["pose_matrix"]
                 )
                 rotation = current_pose[:3, :3]
+                # current_rotation = R.from_matrix(rotation).as_euler(
+                #     "xyz", degrees=False
+                # )
                 current_rotation = rotation
 
                 # if z-component smaller than 0.05 set it to 0.05
@@ -1878,6 +1877,8 @@ class RobotInteractiveController:
             object_name = cfg.object_name  
 
             # Find all existing Strawberry folders
+            if not os.path.exists(save_dir):
+                os.makedirs(save_dir, exist_ok=True)
             existing_dirs = [d for d in os.listdir(save_dir) if d.startswith(object_name)]
             if existing_dirs:
                 # Sort numerically
@@ -1940,7 +1941,8 @@ class RobotInteractiveController:
                 print(f"Error enabling guiding mode: {e}")
 
         # Clean up Orbbec pipeline
-        self.orbbec_camera.stop_stream()
+        if self.enable_orbbec and self.orbbec_camera:
+            self.orbbec_camera.stop_stream()
 
         # Clean up RealSense cameras
         for rs_camera in self.realsense_cameras.values():

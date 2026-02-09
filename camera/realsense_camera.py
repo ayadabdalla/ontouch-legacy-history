@@ -53,10 +53,12 @@ class RealSenseCamera(CameraInterface):
             color_sensor = None
             for sensor in sensors:
                 # Check if this sensor is a color sensor
-                if sensor.is_color_sensor():
+                if sensor.is_color_sensor() and serial_number is not "218622278131": # D405 has only one sensor, this is the serial of our d405 camera, #TODO:: hardcoded
                     color_sensor = sensor
                     break
-
+            if serial_number is "218622278131": # D405 has only one sensor, this is the serial of our d405 camera, #TODO:: hardcoded
+                color_sensor = sensors[0]
+            # breakpoint()
             if color_sensor is not None:
                 print("Color sensor found. Setting manual exposure and gain.")
                 try:
@@ -64,9 +66,9 @@ class RealSenseCamera(CameraInterface):
                     if color_sensor.supports(rs.option.enable_auto_exposure):
                         color_sensor.set_option(rs.option.enable_auto_exposure, 0)
                     if color_sensor.supports(rs.option.exposure):
-                        color_sensor.set_option(rs.option.exposure, 400)
+                        color_sensor.set_option(rs.option.exposure, 32000)
                     if color_sensor.supports(rs.option.gain):
-                        color_sensor.set_option(rs.option.gain, 16)
+                        color_sensor.set_option(rs.option.gain, 64)
                     print("Exposure and gain set successfully.")
                 except Exception as e:
                     print(f"Failed to set exposure/gain: {e}")

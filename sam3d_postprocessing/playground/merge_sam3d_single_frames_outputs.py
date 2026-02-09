@@ -1,3 +1,24 @@
+"""
+Merge per-frame SAM3D outputs into a single dense .npy file.
+
+Supports two input modes:
+  1. Directory of per-frame .npy files (e.g. frame_0.npy, frame_42.npy, ...)
+     -> Merges them into a dense list indexed by frame number.
+        Missing frames are filled with {cam: None}.
+
+  2. Already-aggregated .npy file
+     -> Sanitizes / re-validates the file. Useful when the .npy was produced
+        by a different script or pipeline version that may not conform to
+        the expected {cam: data} dict format.
+
+Output format:
+  A list of length (max_frame_index + 1), where each element is either:
+    - {"orbbec": <frame_data_dict>}   (valid frame)
+    - {"orbbec": None}                (missing or invalid frame)
+
+  Load with: np.load("sam3D_all_frames.npy", allow_pickle=True)
+"""
+
 import os
 import numpy as np
 
@@ -13,14 +34,23 @@ NEW_OUT_PATH = os.path.join(
 
 cam = "orbbec"
 
+# ==========================================================
+# Mode 1: Sanitize an already-aggregated .npy file
+# ----------------------------------------------------------
+# Defensive pass for .npy files produced externally.
+# Checks that every entry is a dict with `cam` as a key;
+# replaces non-conforming entries with {cam: None}.
+# Note: if the file was created by Mode 2 below, all entries
+# already satisfy this format, so this is effectively a no-op.
+# ==========================================================
 if os.path.isfile(INPUT_PATH) and INPUT_PATH.endswith(".npy"):
     print("[INFO] Input is aggregated sam3D_all_frames.npy")
 
     data = np.load(INPUT_PATH, allow_pickle=True)
 
-    # Safety: ensure list-of-dicts format
     all_frames = []
     for i, entry in enumerate(data):
+        # `cam in entry` checks dict keys — True if "orbbec" is a key
         if isinstance(entry, dict) and cam in entry:
             all_frames.append(entry)
         else:
@@ -30,6 +60,13 @@ if os.path.isfile(INPUT_PATH) and INPUT_PATH.endswith(".npy"):
     print(f"[DONE] Saved validated file to {NEW_OUT_PATH}")
 
 
+# ==========================================================
+# Mode 2: Merge a directory of per-frame .npy files
+# ----------------------------------------------------------
+# Each file is expected to be a pickled dict: {"orbbec": ...}.
+# Builds a dense list so that list index == frame number.
+# Gaps (missing frame files) are filled with {cam: None}.
+# ==========================================================
 elif os.path.isdir(INPUT_PATH):
     print("[INFO] Input is directory of per-frame .npy files")
 

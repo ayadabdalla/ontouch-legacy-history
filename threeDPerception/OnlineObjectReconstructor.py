@@ -205,7 +205,8 @@ class OnlineObjectReconstructor:
                 logger.warning("Empty point cloud.")
                 return np.eye(4, dtype=np.float32), metrics
             # Transform to robot/world frame
-            pcd_robot = pcd_cam.transform(self.cam2robot)
+            # pcd_robot = pcd_cam.transform(self.cam2robot)
+            pcd_robot = pcd_cam  #:TODO capturing the frame in terms of camera frame(raw_pose) rather than converting it into robot base transformation
             metrics["point_count"] = len(pcd_robot.points)
 
             # Optional manual correspondences builder by pixel → 3D seeding
@@ -242,6 +243,7 @@ class OnlineObjectReconstructor:
 
             # Track
             pose, source, target, tracker_metrics = self.tracker.update(pcd_robot, raw_corres,camera_name=camera_name)  
+            print(pose)
 
             # Merge tracker-provided metrics if present
             if isinstance(tracker_metrics, dict):

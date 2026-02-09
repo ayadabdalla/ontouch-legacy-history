@@ -319,7 +319,7 @@ class RobotInteractiveController:
                     # Load a separate CAD model instance for each camera to avoid shared state issues
                     gt_mesh = o3d.io.read_triangle_mesh(self.gt_mesh_path)
                     vertices = np.asarray(gt_mesh.vertices)
-                    vertices /= 1000.0  # Convert from mm to meters
+                    # vertices /= 1000.0  # Convert from mm to meters
                     # vertices *= 0.2     # Scale down to 20% of original size
                     gt_mesh.vertices = o3d.utility.Vector3dVector(vertices)
                     gt_mesh.compute_vertex_normals()
@@ -744,8 +744,10 @@ class RobotInteractiveController:
                 dtype=float,
             )
             # get rvec from pose_in_camera_frame
-            rvec = R.from_matrix(pose_in_camera_frame[:3, :3]).as_rotvec()
-            tvec = pose_in_camera_frame[:3, 3]
+            # rvec = R.from_matrix(pose_in_camera_frame[:3, :3]).as_rotvec()
+            # tvec = pose_in_camera_frame[:3, 3]
+            rvec = R.from_matrix(pose_matrix[:3, :3]).as_rotvec()
+            tvec = pose_matrix[:3, 3]
             overlay = cv2.drawFrameAxes(
                 overlay,
                 intr_cv,
@@ -1183,6 +1185,7 @@ class RobotInteractiveController:
 
             print(f"Moving to: {translation.tolist()}")
             try:
+                result = self.robot.call("automatic_error_recovery")
                 result = self.robot.call(
                     "set_cartesian_position",
                     {
@@ -1268,6 +1271,7 @@ class RobotInteractiveController:
             # Home robot on ESC
             if key == 27:
                 print("ESC pressed, homing robot...")
+                print(self.robot.call("automatic_error_recovery"))
                 print(self.robot.call("home_robot"))
                 return True
 
@@ -1432,8 +1436,11 @@ class RobotInteractiveController:
 
             # Get current pose
             current_pose = np.array(self.robot.call("get_pose_matrix")["pose_matrix"])
+            # breakpoint()
             current_translation = current_pose[:3, 3].copy()
             rotation = current_pose[:3, :3]
+            current_rotation = R.from_matrix(rotation).as_euler("xyz", degrees=False)
+            # current_rotation = rotation.copy()
             # current_rotation = R.from_matrix(rotation).as_euler("xyz", degrees=False)
             current_rotation = rotation
 
@@ -1609,9 +1616,10 @@ class RobotInteractiveController:
                     self.robot.call("get_pose_matrix")["pose_matrix"]
                 )
                 rotation = current_pose[:3, :3]
-                current_rotation = R.from_matrix(rotation).as_euler(
-                    "xyz", degrees=False
-                )
+                # current_rotation = R.from_matrix(rotation).as_euler(
+                #     "xyz", degrees=False
+                # )
+                current_rotation = rotation
 
                 # if z-component smaller than 0.05 set it to 0.05
                 if current_translation[2] < 0.05:
@@ -1628,9 +1636,8 @@ class RobotInteractiveController:
                 return True
 
             # Execute movement
-            current_rotation = R.from_euler(
-                "xyz", current_rotation, degrees=False
-            ).as_matrix()
+            current_rotation = R.from_euler('xyz', current_rotation, degrees=False)
+            current_rotation = current_rotation.as_matrix()
             result = self.robot.call(
                 "set_cartesian_position",
                 {

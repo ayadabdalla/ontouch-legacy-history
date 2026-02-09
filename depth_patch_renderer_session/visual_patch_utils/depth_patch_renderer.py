@@ -293,7 +293,17 @@ class DepthPatchRenderer:
 
         # Set object pose
         if object_pose is not None:
-            position, quaternion = object_pose
+            if isinstance(object_pose, tuple) and len(object_pose) == 2:
+                position, quaternion = object_pose
+            else:
+                pose_matrix = object_pose
+                position = pose_matrix[:3, 3]
+                # Convert rotation matrix to quaternion (w, x, y, z)
+                rot_matrix = pose_matrix[:3, :3]
+                # convert the rot matrix to a 9-element numpy nd array of type np.float64 for mju_mat2Quat
+                rot_matrix_flat = np.asarray(rot_matrix, dtype=np.float64).flatten().reshape(9,1)
+                quaternion = np.zeros(4, dtype=np.float64)
+                quaternion = mj.mju_mat2Quat(quaternion,rot_matrix_flat)
             self.set_object_pose(position, quaternion)
 
         # Forward dynamics and step
