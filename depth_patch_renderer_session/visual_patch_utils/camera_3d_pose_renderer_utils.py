@@ -137,7 +137,7 @@ def load_sam3d_poses(recon_path, recon_keys, camera_to_world: None):
 
     return poses_by_key, T
 
-def load_recon_poses(recon_path, recon_keys, camera_to_world):
+def load_recon_poses(recon_path, recon_keys, CAMERA_TO_WORLD_DICT):
     """
     poses_by_key[key][t] = (p, q, fitness, meta_dict)
     T = max frames
@@ -158,6 +158,7 @@ def load_recon_poses(recon_path, recon_keys, camera_to_world):
             fitness = float("nan")
             meta = {}
             payload = entry.get(k, None) if isinstance(entry, dict) else None
+            camera_to_world = CAMERA_TO_WORLD_DICT.get(k, None)
             try:
                 # expected: [T_4x4, {fitness:..., success:..., ...}]
                 if isinstance(payload, (list, tuple)) and len(payload) == 2 and isinstance(payload[1], dict):

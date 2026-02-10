@@ -26,7 +26,6 @@ def materialize_xml_template(
     template_xml_path,
     output_xml_path,
     strawberry_mesh_path,
-    strawberry_scale_str,
 ):
     with open(template_xml_path, "r") as f:
         xml_text = f.read()
@@ -36,10 +35,10 @@ def materialize_xml_template(
         strawberry_mesh_path
     )
 
-    xml_text = xml_text.replace(
-        "{{STRAWBERRY_SCALE}}",
-        strawberry_scale_str
-    )
+    # xml_text = xml_text.replace(
+    #     "{{STRAWBERRY_SCALE}}",
+    #     strawberry_scale_str
+    # )
 
     with open(output_xml_path, "w") as f:
         f.write(xml_text)
@@ -68,58 +67,19 @@ def main():
         cfg.TRAJ_PATH = os.path.join(file_name, "robot_joint_states/robot_joint_states.npy")
         cfg.RECON_PATH = os.path.join(file_name, "reconstructor_output/reconstructor_output.npy")
 
-        # strawberry_mesh_path = os.path.join(
-        #     file_name,
-        #     "sam3D_output_orbbec",
-        #     "best_mesh",
-        #     "best_mesh_from_mesh.obj",
-        # )
-
-        recording_name = os.path.basename(file_name)
-
-        # Extract index from folder name (assumes Strawberry_<idx> mapping)
-
-        strawberry_base_dir = os.path.join(
-            os.path.dirname(collection_dir),  # /home/opid30up/ontouch/data
-            f"Strawberry_{recording_idx}"
-        )
-
-        strawberry_mesh_path = os.path.join(strawberry_base_dir, "mesh.obj")
-        scale_path = os.path.join(strawberry_base_dir, "pose.npz")
+        strawberry_mesh_path = os.path.join(file_name, "sam3d_mesh/mesh.obj")
+        # scale_path = os.path.join(strawberry_base_dir, "pose.npz")
 
         if not os.path.isfile(strawberry_mesh_path):
             raise FileNotFoundError(f"Strawberry mesh not found: {strawberry_mesh_path}")
-
-        if not os.path.isfile(scale_path):
-            raise FileNotFoundError(f"Strawberry scale not found: {scale_path}")
-
-        logging.info(
-            "Using strawberry %d for recording %s",
-            recording_idx,
-            recording_name,
-        )
-
-        scale = np.load(scale_path, allow_pickle=True)
-        scale = scale["scale"]
-
-        # Handle scalar vs vector scale
-        if np.isscalar(scale) or scale.shape == ():
-            scale_vec = np.array([scale, scale, scale], dtype=float)
-        else:
-            scale = np.asarray(scale).reshape(-1)
-            assert scale.size == 3, "Scale must be scalar or 3-vector"
-            scale_vec = scale.astype(float)
-
-        # instead of passing default 0.01 scale, pass the actual scale from sam3D
-        strawberry_scale_str = f"{scale_vec[0]} {scale_vec[1]} {scale_vec[2]}"
 
         generated_xml = cfg.MJ_XML.replace(".xml", "_generated.xml")
 
         materialize_xml_template(
             cfg.MJ_XML,
             generated_xml,
-            strawberry_mesh_path,
-            strawberry_scale_str,
+            strawberry_mesh_path
+
         )
 
         logging.info("Loading model: %s", generated_xml)
@@ -156,10 +116,38 @@ def main():
         ROLLOUT_POLICY = str(getattr(cfg, "ROLLOUT_POLICY", "ALL_FULL")).upper()
 
         logging.info("Loading reconstructor poses: %s", cfg.RECON_PATH)
-        A_inverse = np.load("/home/opid30up/ontouch/calibration/data/orbbec_06_11/robotbase_camera_transform_orbbec_06_11_fr4.npy",allow_pickle=True)
-        A_inverse = np.linalg.inv(A_inverse)
-        B = np.load("/home/opid30up/ontouch/calibration/data/orbbec_08_02_1/robotbase_camera_transform_orbbec_08_02_1_fr4.npy",allow_pickle=True)
-        poses_by_key, Tr = load_recon_poses(cfg.RECON_PATH, RECON_KEYS, np.dot(B, A_inverse))
+
+        # camera-wise calibration matrices
+        CAMERA_CALIB_PATHS = {
+            "orbbec": "/home/opid30up/ontouch/calibration/data/orbbec_08_02_1/robotbase_camera_transform_orbbec_08_02_1_fr4.npy",
+            "rs_D435": "/home/opid30up/ontouch/calibration/data/rs_435_09_02/robotbase_camera_transform_rs_435_09_02_fr4.npy",
+            "rs_D405": "/home/opid30up/ontouch/calibration/data/rs_405_09_02/robotbase_camera_transform_rs_405_09_02_fr4.npy",
+        }
+
+        CAMERA_TO_WORLD = {}
+
+        for cam, path in CAMERA_CALIB_PATHS.items():
+            if not os.path.isfile(path):
+                raise FileNotFoundError(f"Calibration file missing for {cam}: {path}")
+            CAMERA_TO_WORLD[cam] = np.load(path, allow_pickle=True)
+
+        logging.info(
+            "Loaded calibration matrices for cameras: %s",
+            list(CAMERA_TO_WORLD.keys())
+        )
+
+        # ---- load reconstructor poses (camera-FRAME BASED STILL) ----
+        poses_by_key, Tr = load_recon_poses(
+            cfg.RECON_PATH,
+            RECON_KEYS,
+            CAMERA_TO_WORLD
+        )
+
+        # A_inverse = np.load("/home/opid30up/ontouch/calibration/data/orbbec_06_11/robotbase_camera_transform_orbbec_06_11_fr4.npy",allow_pickle=True)
+        # A_inverse = np.linalg.inv(A_inverse)
+        # B = np.load("/home/opid30up/ontouch/calibration/data/orbbec_08_02_1/robotbase_camera_transform_orbbec_08_02_1_fr4.npy",allow_pickle=True)
+        # poses_by_key, Tr = load_recon_poses(cfg.RECON_PATH, RECON_KEYS, np.dot(B, A_inverse))
+        # poses_by_key, Tr = load_recon_poses(cfg.RECON_PATH, RECON_KEYS, B)
 
         # rmse_thresholds = {}
         # valid_frames_by_key = {}
@@ -171,24 +159,34 @@ def main():
                 meta.get("rmse", np.nan)
                 for (_, _, _, meta) in poses
             ])
-
             valid_rmse_mask = np.isfinite(rmses)  #removing the frame with infinite values
 
             if np.sum(valid_rmse_mask) == 0:
                 logging.warning("No valid RMSE values for key %s", key)
+                breakpoint()
                 # invalidate everything
-                for t in range(len(poses)):
+                for t in range(20,len(poses)):
                     _, _, _, meta = poses[t]
                     poses[t] = (None, None, float("nan"), meta)
                 continue
 
-            rmse_threshold = np.percentile(rmses[valid_rmse_mask], 50)  #we can change the percentile based on number of frames getting filtered
+            rmse_threshold = np.percentile(rmses[valid_rmse_mask], 70)  # choose 90 or 95
 
-            for t in range(len(poses)):
-                if not np.isfinite(rmses[t]) or rmses[t] > rmse_threshold:  #filtering the frames based on selected threshold
-                    _, _, _, meta = poses[t]
-                    poses[t] = (None, None, float("nan"), meta)
+            filtered_poses = []
+            for t, (p, q, f, meta) in enumerate(poses):
+                rmse = meta.get("rmse", np.nan)
+                # drop invalid rmse
+                if not np.isfinite(rmse):
+                    continue
+                # drop bad rmse
+                if rmse > rmse_threshold:
+                    continue
+                # safety
+                if p is None or q is None:
+                    continue
+                filtered_poses.append((p, q, f, meta))
 
+            poses_by_key[key] = filtered_poses
             logging.info(
                 "RMSE filter for %s: threshold=%.6f | kept %d / %d frames",
                 key,
@@ -196,6 +194,11 @@ def main():
                 np.sum(rmses <= rmse_threshold),
                 len(poses),
             )
+
+            Tr = min(len(poses_by_key[k]) for k in RECON_KEYS)
+
+
+        # breakpoint()
 
 
         # Set up renderer & output folder
@@ -264,8 +267,8 @@ def main():
         else:
             rollout_ready = all(series_is_fully_valid(poses_by_key[k]) for k in RECON_KEYS)  # default
 
-        saving_enabled = bool(rollout_ready)
-        # saving_enabled = True # FORCE saving for all sessions
+        # saving_enabled = bool(rollout_ready)
+        saving_enabled = True # FORCE saving for all sessions
         logging.info("Rollout policy=%s | saving_enabled=%s", ROLLOUT_POLICY, saving_enabled)
 
         # ----- frame loop -----

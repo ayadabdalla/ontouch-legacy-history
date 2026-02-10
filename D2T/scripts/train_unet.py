@@ -112,7 +112,6 @@ def save_batch_panels(
     panels = torch.cat([x_vis, y_cpu, yhat_cpu], dim=-1)  # (B, C, H, 3W)
     grid = vutils.make_grid(panels, nrow=4, padding=2)
     vutils.save_image(grid, vis_dir / f"batch_{batch_idx:05d}.png")
-*.pt
 
 def dump_predictions(# Modify the run_epoch function to include tqdm
 

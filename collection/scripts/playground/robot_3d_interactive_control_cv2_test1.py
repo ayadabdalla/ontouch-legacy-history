@@ -1636,8 +1636,8 @@ class RobotInteractiveController:
                 return True
 
             # Execute movement
-            current_rotation = R.from_euler('xyz', current_rotation, degrees=False)
-            current_rotation = current_rotation.as_matrix()
+            # current_rotation = R.from_euler('xyz', current_rotation, degrees=False)
+            # current_rotation = current_rotation.as_matrix()
             result = self.robot.call(
                 "set_cartesian_position",
                 {
