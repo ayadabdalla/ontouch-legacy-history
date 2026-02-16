@@ -66,7 +66,7 @@ class MockDigitSensor:
 
         # Current frame buffer (BGR uint8, H x W x 3).
         # Initialized to a gray "no contact" image so the Sparsh warmup
-        # loop (100 calls to get_digit_image) has something to return.
+        # loop (100 calls to get_digit_image) has something to return. #TODO: double check whether the seed is used in computation, if so, seed with backround
         self._frame: np.ndarray = (
             np.ones((height, width, 3), dtype=np.uint8) * 127
         )

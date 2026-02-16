@@ -15,7 +15,7 @@ import torch
 import torch.nn as nn
 from torchvision import utils as vutils
 
-from D2T.models.unet import UNetSmall
+from D2T.models.unet import UNet
 from D2T.D2t_utils.unet_utils import ensure_dir
 
 
@@ -50,7 +50,7 @@ class UNetInference:
         self.img_size = ckpt.get("img_size", [256, 256])
         self.epoch = ckpt.get("epoch", -1)
 
-        self.model = UNetSmall(in_ch=self.in_ch, out_ch=3, base=64, bilinear=True)
+        self.model = UNet(in_ch=self.in_ch, out_ch=3, base=128, bilinear=True)
         self.model.load_state_dict(ckpt["model"])
         self.model.to(self.device)
         self.model.eval()

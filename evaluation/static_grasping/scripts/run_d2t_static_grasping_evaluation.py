@@ -19,6 +19,7 @@ import time
 import numpy as np
 import cv2
 import torch
+from sam.src.sam3_class import SAM3Segmentator
 from pathlib import Path
 from typing import Dict, List, Tuple, Optional
 from omegaconf import OmegaConf
@@ -34,7 +35,7 @@ from camera.orbbec_camera import OrbbecCamera
 
 # SAM3 segmentation
 # from sam.src.sam3d_class import SAM3DReconstructor
-from sam.src.sam3_class import SAM3Segmentator
+
 
 # 3D tracking and reconstruction
 from threeDPerception.OnlineObjectReconstructor import OnlineObjectReconstructor
@@ -46,6 +47,7 @@ from sparsh.scripts.digit_force_estimation import demo as create_force_controlle
 # DIGIT sensors
 from digit_interface import Digit
 from digit_session.digit_session_interface import DigitStream
+from evaluation.static_grasping.scripts.mock_digit_sensor import MockDigitSensor
 
 # Robot client
 from clients.rpc_client import RPCClient
@@ -58,8 +60,7 @@ sys.path.insert(0, '/home/epon04yc/phantom-touch/phantomtouch/render_contact_dep
 from threeD_tracking_offline import ObjectTracker
 
 # D2T model for depth-to-touch conversion
-from D2T.models.unet import UNetSmall
-
+from D2T.models.unet import UNet
 
 class staticGraspingEvaluationPipeline:
     """
@@ -91,6 +92,7 @@ class staticGraspingEvaluationPipeline:
         self.orbbec_camera: Optional[OrbbecCamera] = None
         self.robot: Optional[RPCClient] = None
         self.digit_sensors: Dict[str, DigitStream] = {}
+        self.mock_digits: List[MockDigitSensor] = []
 
         # Vision components
         self.sam3_segmentator: Optional[SAM3Segmentator] = None
@@ -100,7 +102,7 @@ class staticGraspingEvaluationPipeline:
 
         # Rendering and control
         self.depth_patch_renderer: Optional[DepthPatchRenderer] = None
-        self.d2t_model: Optional[UNetSmall] = None
+        self.d2t_model: Optional[UNet] = None
         self.d2t_device: torch.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.force_controller = None
 
@@ -153,12 +155,12 @@ class staticGraspingEvaluationPipeline:
 
             # Stage 2: Initialize robot
             print("\n[Stage 2/7] Connecting to robot...")
-            self._initialize_robot()
+            # self._initialize_robot()
             print("✓ Robot connected")
 
             # Stage 3: Initialize DIGIT sensors
             print("\n[Stage 3/7] Initializing DIGIT sensors...")
-            self._initialize_digit_sensors()
+            # self._initialize_digit_sensors()
             print("✓ DIGIT sensors initialized")
 
             # Stage 4: Initialize SAM3 segmentation
@@ -178,7 +180,7 @@ class staticGraspingEvaluationPipeline:
 
             # Stage 7: Initialize force controller
             print("\n[Stage 7/7] Initializing force controller...")
-            self._initialize_force_controller()
+            # self._initialize_force_controller()
             print("✓ Force controller initialized")
 
             print("\n" + "=" * 80)
@@ -271,6 +273,8 @@ class staticGraspingEvaluationPipeline:
         self.cad_mesh.vertices = o3d.utility.Vector3dVector(vertices)
         self.cad_mesh.compute_vertex_normals()
 
+        self.cad_mesh.scale(self.cfg.cad.scale, center=(0, 0, 0))
+
         # Sample point cloud from mesh for ICP
         self.cad_pcd = self.cad_mesh.sample_points_uniformly(
             number_of_points=self.cfg.icp.cad_sample_points
@@ -315,10 +319,10 @@ class staticGraspingEvaluationPipeline:
         img_size = checkpoint.get('img_size', [256, 256])
 
         # Initialize model
-        self.d2t_model = UNetSmall(
+        self.d2t_model = UNet(
             in_ch=in_ch,
             out_ch=3,  # RGB output (DIGIT image)
-            base=64,
+            base=128,
             bilinear=True
         ).to(self.d2t_device)
 
@@ -331,22 +335,30 @@ class staticGraspingEvaluationPipeline:
         print(f"   Device: {self.d2t_device}")
 
     def _initialize_force_controller(self):
-        #TODO: mock up sensors with a mock up object that can replace the real ones and retrieve the signal from d2t
-        """Initialize force controller from sparsh."""
-        # Load sparsh config
+        """Initialize force controller with MockDigitSensors fed by D2T predictions."""
         sparsh_cfg = OmegaConf.load(self.cfg.force_control.sparsh_config_path)
 
-        # Create force controller with robot and DIGIT sensors
-        digit_list = [self.digit_sensors["digit_1"], self.digit_sensors["digit_2"]]
+        # Create two MockDigitSensors (left, right) to replace real hardware.
+        # They start with a neutral gray frame so the Sparsh calibration
+        # warmup (100x get_frame_safe) works without any real device.
+        self.mock_digits = []
+        for side in ["left", "right"]:
+            mock = MockDigitSensor(
+                serial=f"D2T_{side}",
+                width=320,
+                height=240,
+            )
+            self.mock_digits.append(mock)
 
         self.force_controller = create_force_controller(
             sparsh_cfg,
             self.robot,
-            digit_list,
+            self.mock_digits,
             self.cfg.force_control.controller_parameters,
-            run_model=False
+            run_model=False,
         )
-        print(f"   Force controller initialized with parameters:")
+        print(f"   Force controller initialized with MockDigitSensors: "
+              f"{[m.serial for m in self.mock_digits]}")
         for key, val in self.cfg.force_control.controller_parameters.items():
             print(f"      {key}: {val}")
 
@@ -429,7 +441,12 @@ class staticGraspingEvaluationPipeline:
                 return False
 
             # === STAGE 5: D2T Conversion (Depth to DIGIT signals) ===
-            predicted_digit_signals = self._stage5_d2t_conversion(contact_depth_patches)
+            # loop on contact_depth_patches attributes and create a dict
+            contact_depth_patches_dict = {  
+                'left': contact_depth_patches.depth_mm['cam_left_digit'],
+                'right': contact_depth_patches.depth_mm['cam_right_digit']
+            }
+            predicted_digit_signals = self._stage5_d2t_conversion(contact_depth_patches_dict)
             if predicted_digit_signals is None:
                 return False
 
@@ -625,11 +642,11 @@ class staticGraspingEvaluationPipeline:
         """
         try:
             # Get current robot state
-            robot_state = self.robot.call("get_joint_position")["joint_positions"]
-            gripper_width = self.robot.call("get_gripper_width")["gripper_width"]
+            # robot_state = self.robot.call("get_joint_position")["joint_positions"]
+            # gripper_width = self.robot.call("get_gripper_width")["gripper_width"]
             # create stubs till I integrate with real robot state
-            # robot_state = np.zeros(7)  # 7-DOF robot arm
-            # gripper_width = 1.0  # Fully open
+            robot_state = np.zeros(7)  # 7-DOF robot arm
+            gripper_width = 1.0  # Fully open
 
             # Initialize depth patch renderer if needed
             if self.depth_patch_renderer is None:
@@ -689,10 +706,9 @@ class staticGraspingEvaluationPipeline:
                     predicted_rgb = self.d2t_model(depth_tensor)
 
                 # Convert back to numpy (H, W, 3) in range [0, 255]
-                predicted_rgb_np = (predicted_rgb.squeeze(0).permute(1, 2, 0).cpu().numpy() * 255).astype(np.uint8)
+                predicted_rgb_np = (predicted_rgb.squeeze(0).permute(1, 2, 0).cpu().float().numpy() * 255).astype(np.uint8)
 
                 predicted_signals[side] = predicted_rgb_np
-
             return predicted_signals
 
         except Exception as e:
@@ -754,24 +770,35 @@ class staticGraspingEvaluationPipeline:
         """
         Stage 6: Execute force control using predicted DIGIT signals.
 
+        Pushes D2T-predicted RGB images into the MockDigitSensors so that the
+        Sparsh force controller reads them via get_frame_safe() on the next
+        run_model() call.
+
         Args:
             predicted_digit_signals: Predicted DIGIT RGB images from stage 5
+                Dictionary with 'left' and 'right' keys, values are uint8 (H,W,3) RGB
 
         Returns:
             Force controller output or None
         """
         try:
-            # Check if we should enter force control
-            # Only enter if contact is detected
             if predicted_digit_signals is None:
                 return None
 
             contact_detected = any(v is not None for v in predicted_digit_signals.values())
-
             if not contact_detected:
                 return None
 
-            # Run force controller with current DIGIT observations
+            # Push D2T predictions into mock sensors (RGB -> BGR for Digit convention)
+            side_to_idx = {"left": 0, "right": 1}
+            for side, img in predicted_digit_signals.items():
+                if img is not None and side in side_to_idx:
+                    idx = side_to_idx[side]
+                    if idx < len(self.mock_digits):
+                        bgr = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+                        self.mock_digits[idx].update_frame(bgr)
+
+            # Force controller reads from mock sensors via get_frame_safe()
             force_output = self.force_controller.run_model()
 
             return force_output
@@ -982,7 +1009,7 @@ def create_default_config(config_path: str):
         },
         'cad': {
             'model_path': '/home/epon04yc/ontouch/collection/interactive_controller_records/Strawberry_2/extracted_recording_1770006113/sam3d_outputs/frame_0924/mesh.obj',
-            'scale': 0.001  # Convert mm to m
+            'scale': 0.3948  # Convert mm to m
         },
         'icp': {
             'voxel_size': 0.005,
