@@ -285,7 +285,6 @@ class DepthPatchRenderer:
             >>> right_depth = output.depth["cam_right_digit"]
         """
         # Set robot state
-        breakpoint()
         if robot_qpos is not None:
             self.set_robot_state(robot_qpos)
 
