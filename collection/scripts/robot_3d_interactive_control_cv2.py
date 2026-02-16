@@ -425,15 +425,6 @@ class RobotInteractiveController:
                         print(f"Using intrinsics: {cam_int['fx']}, {cam_int['fy']}, {cam_int['cx']}, {cam_int['cy']}")
                         print(f"Using extrinsics: {self.camera_extrinsics[cam]}")
                         print(width, height)
-                        if cam == "orbbec": #TODO:: currently using only orbbec for sam3d reconstruction
-                            self.sam3d_reconstructors[cam] = SAM3DReconstructor(
-                                pipeline_cfg_path=self.cfg.sam3_cfg.sam3d_pipeline_cfg,
-                                camera_name=cam,
-                                T_robot_camera=self.camera_extrinsics[cam], # Pass extrinsics for each camera
-                                compile=False,
-                                intrinsics=intrinsics,
-                            )
-                        break
 
                     print("Initialization complete!")
                     return True
