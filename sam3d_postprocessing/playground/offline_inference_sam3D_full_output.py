@@ -1,163 +1,121 @@
+"""
+Runs SAM-3D inference on recorded object manipulation sequences and saves per-frame outputs.
+
+The data is expected to follow the directory structure produced by the collection module:
+    {root_dir}/
+        {recording_dir}/
+            {extracted_recording_dir}/              <- first dir matching extracted_prefix in yaml
+                {cam_prefix}_color_images/          <- RGB frames (.png/.jpg)
+                {cam_prefix}_depth_data/            <- depth .npy, shape (N, H, W), raw integer values
+                segmentation_masks/
+                    segmentation_masks_output/      <- grayscale mask .png per frame,
+                                                       named frame_{idx:06d}_{cam}_mask.png
+
+All paths, camera selection, depth scales, and filtering options are configured via
+offline_inference_sam3D_full_output.yaml (loaded from the same directory as this script).
+
+Outputs (written to {extracted_recording_dir}/sam3D_output_{cam}/per_frame/):
+    frame_{idx:06d}.npy  --  dict {cam: sam_out_np}, where sam_out_np is the raw SAM-3D
+                             output dict plus a derived "pose_matrix" (float32, 4x4) assembled
+                             from the "translation" (3,) and "rotation" (4,) quaternion fields.
+"""
 import os
 import cv2
 import numpy as np
 import torch
+from pathlib import Path
 from omegaconf import OmegaConf
 from notebook.inference import Inference
 from scipy.spatial.transform import Rotation as R
 
+scfg = OmegaConf.load(Path(__file__).with_suffix(".yaml"))
+cfg = OmegaConf.load(scfg.camera_cfg)
 
-cfg = OmegaConf.load("../collection/config/interactive_controller_cfg.yaml")
-PIPELINE_CFG = "/home/opid30up/sam-3d-objects/checkpoints/hf-download/checkpoints/pipeline.yaml"
+sam3d = Inference(scfg.pipeline_cfg, compile=False)
 
-sam3d = Inference(PIPELINE_CFG, compile=False)
+cam_opts = ", ".join(f"{i}: {c}" for i, c in enumerate(scfg.cameras))
+cam = scfg.cameras[int(input(f"Camera ({cam_opts}): "))]
 
-camlist = ["orbbec", "rs_D405", "rs_D435"]
-cam = camlist[int(input("Press the camera type (0: orbbec, 1: rs_D405, 2: rs_D435): "))]
-
-fx = cfg.CAMERA_INTRINSICS[cam].fx
-fy = cfg.CAMERA_INTRINSICS[cam].fy
-cx = cfg.CAMERA_INTRINSICS[cam].cx
-cy = cfg.CAMERA_INTRINSICS[cam].cy
-
-DEPTH_SCALE = 1000.0 if cam != "rs_D405" else 10000.0
+intr = cfg.CAMERA_INTRINSICS[cam]
+fx, fy, cx, cy = intr.fx, intr.fy, intr.cx, intr.cy
+DEPTH_SCALE = scfg.depth_scale[cam]
 
 print("SAM3D Initialized")
 
-
-ROOT_DIR = "/home/opid30up/ontouch/data/recordings"
-
-STRAWBERRY_DIRS = sorted(
-    d for d in os.listdir(ROOT_DIR)
-    if d.startswith("Strawberry_")
-)
-
-print("\nAvailable strawberries:")
-for i, s in enumerate(STRAWBERRY_DIRS):
+RECORDING_DIRS = sorted(d for d in os.listdir(scfg.root_dir) if d.startswith(scfg.dir_prefix))
+print("\nAvailable recordings:")
+for i, s in enumerate(RECORDING_DIRS):
     print(f"  [{i}] {s}")
 
-start_idx_input = input(
-    "\nEnter starting strawberry index (press Enter to start from 0): "
-).strip()
-
-START_IDX = int(start_idx_input) if start_idx_input else 0
-assert 0 <= START_IDX < len(STRAWBERRY_DIRS)
-
-STRAWBERRY_DIRS = STRAWBERRY_DIRS[START_IDX:]
+start = input("\nEnter starting index (press Enter for 0): ").strip()
+RECORDING_DIRS = RECORDING_DIRS[int(start) if start else 0:]
 
 
 def quat_trans_to_matrix_scipy(q, t):
-    R_mat = R.from_quat(q).as_matrix()
     T = np.eye(4, dtype=np.float32)
-    T[:3, :3] = R_mat
+    T[:3, :3] = R.from_quat(q).as_matrix()
     T[:3, 3] = t
     return T
 
 
 def to_numpy(x):
-    if torch.is_tensor(x):
-        return x.detach().cpu().numpy()
-    return x
+    return x.detach().cpu().numpy() if torch.is_tensor(x) else x
 
 
-for strawberry in STRAWBERRY_DIRS:
-
-    strawberry_path = os.path.join(ROOT_DIR, strawberry)
-    extracted_dirs = [
-        d for d in os.listdir(strawberry_path)
-        if d.startswith("extracted_recording")
-    ]
-
+for recording in RECORDING_DIRS:
+    recording_path = os.path.join(scfg.root_dir, recording)
+    extracted_dirs = [d for d in os.listdir(recording_path) if d.startswith(scfg.extracted_prefix)]
     if not extracted_dirs:
         continue
 
-    BASE_DIR = os.path.join(strawberry_path, extracted_dirs[0])
-    print(f"\nProcessing {strawberry} ")
+    BASE_DIR = os.path.join(recording_path, extracted_dirs[0])
+    print(f"\nProcessing {recording}")
 
-    if cam == "orbbec":
-        RGB_DIR = os.path.join(BASE_DIR, "orbbec_color_images")
-        DEPTH_PATH = os.path.join(BASE_DIR, "orbbec_depth_data", "orbbec_depth_data.npy")
-    elif cam == "rs_D405":
-        RGB_DIR = os.path.join(BASE_DIR, "rsD405_color_images")
-        DEPTH_PATH = os.path.join(BASE_DIR, "rsD405_depth_data", "rsD405_depth_data.npy")
-    else:
-        RGB_DIR = os.path.join(BASE_DIR, "rsD435_color_images")
-        DEPTH_PATH = os.path.join(BASE_DIR, "rsD435_depth_data", "rsD435_depth_data.npy")
-
-    MASK_DIR = os.path.join(BASE_DIR, "sam3_masks")
+    p = scfg.cam_dir_prefix[cam]
+    RGB_DIR = os.path.join(BASE_DIR, f"{p}_color_images")
+    DEPTH_PATH = os.path.join(BASE_DIR, f"{p}_depth_data", f"{p}_depth_data.npy")
+    MASK_DIR = os.path.join(BASE_DIR, scfg.mask_subdir)
     OUT_DIR = os.path.join(BASE_DIR, f"sam3D_output_{cam}")
     PER_FRAME_DIR = os.path.join(OUT_DIR, "per_frame")
     os.makedirs(PER_FRAME_DIR, exist_ok=True)
 
     depth_all = np.load(DEPTH_PATH, allow_pickle=True)
-
-    rgb_files = sorted(
-        f for f in os.listdir(RGB_DIR)
-        if f.endswith((".png", ".jpg", ".jpeg"))
-    )
-
-    # all_frames = []
+    rgb_files = sorted(f for f in os.listdir(RGB_DIR) if f.endswith((".png", ".jpg", ".jpeg")))
 
     for idx, fname in enumerate(rgb_files):
+        if scfg.single_frame is not None and idx != scfg.single_frame:
+            continue
 
         per_frame_path = os.path.join(PER_FRAME_DIR, f"frame_{idx:06d}.npy")
-
-        if os.path.exists(per_frame_path):
-            frame_entry = np.load(per_frame_path, allow_pickle=True).item()
-            # all_frames.append(frame_entry)
+        if os.path.exists(per_frame_path) or idx <= scfg.warmup_frames:
             continue
 
-        frame_entry = {cam: None}
-
-        if idx <= 25:
-            # all_frames.append(frame_entry)
-            continue
-
-        rgb_path = os.path.join(RGB_DIR, fname)
-        rgb_bgr = cv2.imread(rgb_path)
+        rgb_bgr = cv2.imread(os.path.join(RGB_DIR, fname))
         if rgb_bgr is None:
-            # all_frames.append(frame_entry)
             continue
-
         rgb = cv2.cvtColor(rgb_bgr, cv2.COLOR_BGR2RGB)
 
-        mask_path = os.path.join(MASK_DIR, f"{idx:05d}_mask.png")
+        mask_path = os.path.join(MASK_DIR, f"frame_{idx:06d}_{cam}_mask.png")
         if not os.path.exists(mask_path):
-            # all_frames.append(frame_entry)
             continue
-
         mask = cv2.imread(mask_path, cv2.IMREAD_GRAYSCALE)
         if mask is None:
-            # all_frames.append(frame_entry)
             continue
-
         mask = mask > 0
 
-        depth = depth_all[idx]
-        z = depth.astype(np.float32) / DEPTH_SCALE
-        z[(~np.isfinite(z)) | (z <= 0) | (z > 3.0)] = 0.0
+        z = depth_all[idx].astype(np.float32) / DEPTH_SCALE
+        z[(~np.isfinite(z)) | (z <= 0) | (z > scfg.max_depth)] = 0.0
 
         H, W = z.shape
         u, v = np.meshgrid(np.arange(W), np.arange(H))
-        x = (u - cx) * z / fx
-        y = (v - cy) * z / fy
-
-        pointmap = np.stack([x, y, z], axis=-1)
+        pointmap = np.stack([(u - cx) * z / fx, (v - cy) * z / fy, z], axis=-1)
         pointmap[~mask] = np.nan
         pointmap[z == 0] = np.nan
 
         if not np.any(np.isfinite(pointmap[..., 2]) & mask):
-            # all_frames.append(frame_entry)
             continue
 
-        sam_out = sam3d(
-            image=rgb,
-            mask=mask,
-            pointmap=torch.from_numpy(pointmap).float(),
-        )
-
-        # breakpoint()
-
+        sam_out = sam3d(image=rgb, mask=mask, pointmap=torch.from_numpy(pointmap).float())
         sam_out_np = {k: to_numpy(v) for k, v in sam_out.items()}
 
         if "translation" in sam_out_np and "rotation" in sam_out_np:
@@ -168,13 +126,7 @@ for strawberry in STRAWBERRY_DIRS:
         else:
             sam_out_np["pose_matrix"] = None
 
-        frame_entry[cam] = sam_out_np
-        # all_frames.append(frame_entry)
+        np.save(per_frame_path, {cam: sam_out_np})
+        print(f"[SAM3D] {recording} frame {idx:04d}")
 
-        np.save(per_frame_path, frame_entry)
-
-        print(f"[SAM3D] {strawberry} frame {idx:04d}")
-
-    # np.save(os.path.join(OUT_DIR, "sam3D_all_frames.npy"), all_frames)
-
-    print(f"[SAVED] {strawberry} SAM3D results to {OUT_DIR}")
+    print(f"[SAVED] {recording} SAM3D results to {OUT_DIR}")

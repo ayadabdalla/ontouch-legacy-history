@@ -2,7 +2,7 @@
 Reusable DepthPatchRenderer class for rendering depth patches from MuJoCo simulations.
 
 Usage:
-    from depth_patch_renderer_session.visual_patch_utils import DepthPatchRenderer
+    from depth_patch_renderer_session.depth_patch_utils import DepthPatchRenderer
 
     renderer = DepthPatchRenderer(
         scene_xml_path="path/to/model.xml",
@@ -18,18 +18,20 @@ Usage:
 """
 
 import logging
+import os
+import tempfile
 import numpy as np
 import mujoco as mj
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple, Any
+from typing import Dict, List, Optional, Tuple
 
-from depth_patch_renderer_session.visual_patch_utils.robot_renderer_utils import choose_arm_mapping
-from depth_patch_renderer_session.visual_patch_utils.gripper_renderer_utils import (
+from depth_patch_renderer_session.depth_patch_utils.robot_renderer_utils import choose_arm_mapping
+from depth_patch_renderer_session.depth_patch_utils.gripper_renderer_utils import (
     find_gripper_actuator,
     detect_ctrl_range,
     width_to_ctrl
 )
-from depth_patch_renderer_session.visual_patch_utils.object_renderer_utils import find_strawberry_body
+from depth_patch_renderer_session.depth_patch_utils.object_renderer_utils import find_object_body, patch_object_mesh_in_xml
 
 
 @dataclass
@@ -63,6 +65,9 @@ class DepthPatchRenderer:
         gripper_min_width_m: float = 0.0,
         gripper_max_width_m: float = 0.13,
         gripper_default_cmd: float = 0.0,
+        object_mesh_path: Optional[str] = None,
+        object_scale_path: Optional[str] = None,
+        object_body_name: str = "strawberry",
     ):
         """
         Initialize the DepthPatchRenderer.
@@ -85,7 +90,23 @@ class DepthPatchRenderer:
 
         # Load MuJoCo model and data
         logging.info("Loading MuJoCo model: %s", scene_xml_path)
-        self.model = mj.MjModel.from_xml_path(scene_xml_path)
+        if object_mesh_path is not None:
+            scale = None
+            if object_scale_path is not None:
+                scale = np.load(object_scale_path)['scale']
+                logging.info("Loaded object scale %s from: %s", scale, object_scale_path)
+            logging.info("Replacing object mesh with: %s", object_mesh_path)
+            patched_xml = patch_object_mesh_in_xml(scene_xml_path, object_mesh_path, scale=scale, object_body_name=object_body_name)
+            xml_dir = os.path.dirname(os.path.abspath(scene_xml_path))
+            tmp = tempfile.NamedTemporaryFile(mode='w', dir=xml_dir, suffix='.xml', delete=False)
+            try:
+                tmp.write(patched_xml)
+                tmp.close()
+                self.model = mj.MjModel.from_xml_path(tmp.name)
+            finally:
+                os.unlink(tmp.name)
+        else:
+            self.model = mj.MjModel.from_xml_path(scene_xml_path)
         self.data = mj.MjData(self.model)
 
         # Initialize renderer
@@ -110,10 +131,10 @@ class DepthPatchRenderer:
             self.ctrl_lo, self.ctrl_hi = 0.0, 255.0
             logging.warning("No gripper actuator found")
 
-        # Find object body (strawberry)
-        self.object_body = find_strawberry_body(self.model)
+        # Find object body
+        self.object_body = find_object_body(self.model, object_body_name)
         if self.object_body:
-            mode, body_id, handle, name = self.object_body
+            mode, _, _, name = self.object_body
             logging.info("Found object body '%s' (mode=%s)", name, mode)
         else:
             logging.warning("No movable object body found in scene")
@@ -196,7 +217,7 @@ class DepthPatchRenderer:
         if position is None or quaternion is None:
             return False
 
-        mode, body_id, handle, name = self.object_body
+        mode, _, handle, _ = self.object_body
 
         if mode == "mocap":
             self.data.mocap_pos[handle] = position
@@ -330,7 +351,7 @@ class DepthPatchRenderer:
         """Context manager entry."""
         return self
 
-    def __exit__(self, exc_type, exc_val, exc_tb):
+    def __exit__(self, *_):
         """Context manager exit."""
         self.close()
         return False

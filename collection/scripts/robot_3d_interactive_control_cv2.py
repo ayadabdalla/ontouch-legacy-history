@@ -425,9 +425,9 @@ class RobotInteractiveController:
                         print(f"Using intrinsics: {cam_int['fx']}, {cam_int['fy']}, {cam_int['cx']}, {cam_int['cy']}")
                         print(f"Using extrinsics: {self.camera_extrinsics[cam]}")
                         print(width, height)
-
-                    print("Initialization complete!")
-                    return True
+                        break
+            print("Initialization complete!")
+            return True
 
         except Exception as e:
             print(f"Initialization failed: {e}")
