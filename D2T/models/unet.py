@@ -1,7 +1,7 @@
 import torch.nn as nn
 import torch
 
-# ---------- Model (small UNet) ----------
+# ---------- Model (UNet) ----------
 
 class ConvBNReLU(nn.Module):
     def __init__(self, in_ch, out_ch, k=3, s=1, p=1):
@@ -26,8 +26,8 @@ class DoubleConv(nn.Module):
         return self.block(x)
 
 
-class UNetSmall(nn.Module):
-    def __init__(self, in_ch: int = 1, out_ch: int = 3, base: int = 64, bilinear: bool = True):
+class UNet(nn.Module):
+    def __init__(self, in_ch: int = 1, out_ch: int = 3, base: int = 128, bilinear: bool = True):
         super().__init__()
         self.in_conv = DoubleConv(in_ch, base)
         self.down1 = nn.Sequential(nn.MaxPool2d(2), DoubleConv(base, base * 2))

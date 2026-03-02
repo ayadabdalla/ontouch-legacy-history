@@ -567,7 +567,6 @@ class RobotInteractiveController:
                     depth_scale_param = 1000.0  # D435 depth is in mm 
                 elif cam == "rs_D405":
                     depth_scale_param = 10000.0  # D405 depth is in 0.1mm
-                
                 reconstructor_dict[cam] = pose_reconstructor.update(
                     color,
                     depth,
@@ -677,7 +676,12 @@ class RobotInteractiveController:
         # display only with cotracker frequency if it is initialized, otherwise display with the camera frequency
         if self.co_tracker_tracking_mode and self.cotracker.has_model:
             if self.display_image_tracker is not None:
-                cv2.imshow(self.main_window, self.display_image_tracker)
+                # overlay display image on the co-tracker output with 50% opacity
+                alpha = 0.5
+                display_image = cv2.addWeighted(
+                    display_image, alpha, self.display_image_tracker, 1 - alpha, 0)
+                
+                cv2.imshow(self.main_window, display_image)
         else:
             cv2.imshow(self.main_window, display_image)
 
