@@ -66,6 +66,6 @@ def fix_segmentation_masks(npy_path):
 
 
 if __name__ == "__main__":
-    npy_file = "/mnt/dataset_drive/ayad/data/recordings/ontouch_data/fruits/strawberries/strawberry_4/extracted_recording_1760639218/segmentation_masks/segmentation_masks.npy"
+    npy_file = "/mnt/dataset_drive/ayad/data/recordings/ontouch_data/fruits/strawberries/strawberry_0/extracted_recording_1760631203/segmentation_masks/segmentation_masks.npy"
 
     fix_segmentation_masks(npy_file)

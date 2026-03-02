@@ -28,7 +28,7 @@ from omegaconf import OmegaConf
 from notebook.inference import Inference
 from scipy.spatial.transform import Rotation as R
 
-scfg = OmegaConf.load(Path(__file__).with_suffix(".yaml"))
+scfg = OmegaConf.load(Path(__file__).parent.parent.joinpath("config").joinpath("offline_inference_sam3D_full_output.yaml"))
 cfg = OmegaConf.load(scfg.camera_cfg)
 
 sam3d = Inference(scfg.pipeline_cfg, compile=False)

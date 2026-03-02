@@ -1,36 +1,37 @@
-"""Offline ICP-based object pose tracking from depth + pre-computed masks.
+"""
+Offline ICP-based object pose tracking from depth frames and pre-computed masks.
 
-Skips segmentation entirely — masks must already exist.
-Runs ICP between each masked depth observation and a CAD/mesh model,
-producing a 4×4 pose transform per frame.
+Skips segmentation — masks must already exist. For each frame, the masked depth
+is back-projected to a point cloud and aligned to a CAD/mesh model via ICP,
+producing a 4×4 pose per frame in camera frame (and optionally robot frame).
 
-Usage:
+Config is loaded from ../conf/offline_icp_pose_tracking.yaml. Edit that file to
+set paths and parameters before running.
+
     python offline_icp_pose_tracking.py
-    python offline_icp_pose_tracking.py --config conf/my_override.yaml
 
-    # Override individual values from the command line (OmegaConf dot notation):
-    python offline_icp_pose_tracking.py \
-        depth_dir=/data/depth mask_dir=/data/masks mesh_path=/data/obj.ply \
-        output=/data/poses.npz camera=rsD435
+Input:
+    depth_dir   directory of uint16 depth images (PNG/TIFF) or a single .npy
+                file of shape (N, H, W) — each slice is one depth frame.
+    mask_dir    directory of binary mask PNGs, one per frame. Frames are matched
+                to depth by the numeric index in their filename (e.g. frame_042).
+    mesh_path   CAD or reconstructed mesh (.obj / .ply) used as the ICP target.
 
-COORDINATE FRAMES:
-    ICP runs in camera frame (centred).
-    T_camera_from_cad: transforms centred CAD → camera frame (always saved).
-    T_robot_from_cad:  also saved when cam2robot_path is set in config.
-
-OUTPUT (NPZ):
+Output (NPZ saved to cfg.output):
     T_camera_from_cad          (N,4,4)  pose per frame in camera frame
     T_robot_from_cad           (N,4,4)  pose per frame in robot frame  [optional]
     centroid_in_camera         (N,3)    object centroid in camera frame
-    icp_fitness                (N,)     ICP fitness score
-    frame_idx                  (N,)     frame index (into sorted file list)
-    mesh_path                  str
-    cad_centroid_in_mesh_frame (3,)     original mesh centroid before centering
-    cam2robot                  (4,4)    extrinsic used                 [optional]
+    icp_fitness                (N,)     ICP fitness score per frame
+    icp_rmse                   (N,)     ICP inlier RMSE per frame
+    frame_idx                  (N,)     original frame index in the file list
+    mesh_path                  str      mesh file used
+    cad_centroid_in_mesh_frame (3,)     mesh centroid before centering
+    cam2robot                  (4,4)    camera-to-robot extrinsic used  [optional]
+
+A copy of the resolved config is saved alongside the NPZ as <output>.config.yaml.
 """
 
 import re
-import sys
 from pathlib import Path
 
 import cv2
@@ -39,32 +40,6 @@ import open3d as o3d
 import trimesh
 from omegaconf import OmegaConf
 from tqdm import tqdm
-
-
-# ---------------------------------------------------------------------------
-# Camera presets
-# ---------------------------------------------------------------------------
-
-CAMERA_PRESETS = {
-    "rsD405": {
-        "fx": 390.515, "fy": 390.041,
-        "cx": 322.295, "cy": 241.648,
-        "w": 640, "h": 480,
-        "default_depth_scale": 1e-4,
-    },
-    "rsD435": {
-        "fx": 606.773, "fy": 607.003,
-        "cx": 324.751, "cy": 244.706,
-        "w": 640, "h": 480,
-        "default_depth_scale": 1e-3,
-    },
-    "orbbec": {
-        "fx": 1124.38, "fy": 1123.93,
-        "cx": 951.31,  "cy": 543.694,
-        "w": 1920, "h": 1080,
-        "default_depth_scale": 1e-3,
-    },
-}
 
 
 # ---------------------------------------------------------------------------
@@ -99,7 +74,7 @@ def load_image_folder(directory: str, extensions=(".png", ".jpg", ".tiff", ".tif
 
 def resolve_intrinsics(cfg):
     """Merge camera preset with per-field overrides; raise if anything is missing."""
-    preset = CAMERA_PRESETS.get(cfg.camera, {})
+    preset = OmegaConf.to_container(cfg.camera_presets.get(cfg.camera, {}), resolve=True)
     intr = {}
     for key in ("fx", "fy", "cx", "cy"):
         override = cfg.intrinsics.get(key)
@@ -107,11 +82,13 @@ def resolve_intrinsics(cfg):
         if intr[key] is None:
             raise ValueError(
                 f"Intrinsic '{key}' not set. Provide it in config "
-                f"or choose a known camera (rsD405 | rsD435 | orbbec)."
+                f"or choose a known camera preset."
             )
     depth_scale = cfg.depth_scale
     if depth_scale is None:
-        depth_scale = preset.get("default_depth_scale", 1e-3)
+        depth_scale = preset.get("default_depth_scale")
+    if depth_scale is None:
+        raise ValueError("depth_scale not set and camera preset has no default_depth_scale.")
     return intr, float(depth_scale)
 
 
@@ -341,20 +318,7 @@ def run_pipeline(cfg):
 
 
 if __name__ == "__main__":
-    # Accept: --config path/to/cfg.yaml  and/or dotted key=value overrides
-    import argparse
-    parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--config", default=None)
-    args, overrides = parser.parse_known_args()
-
-    base_cfg_path = Path(__file__).parent / "conf" / "offline_icp_pose_tracking.yaml"
-    cfg = OmegaConf.load(str(base_cfg_path))
-
-    if args.config is not None:
-        cfg = OmegaConf.merge(cfg, OmegaConf.load(args.config))
-
-    if overrides:
-        cfg = OmegaConf.merge(cfg, OmegaConf.from_dotlist(overrides))
-
+    cfg_path = Path(__file__).parent.parent / "conf" / "offline_icp_pose_tracking.yaml"
+    cfg = OmegaConf.load(str(cfg_path))
     print(OmegaConf.to_yaml(cfg))
     run_pipeline(cfg)
