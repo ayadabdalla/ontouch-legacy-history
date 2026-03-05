@@ -1,8 +1,8 @@
 """
 Runs SAM2 video segmentation offline on a directory of RGB frames or a video
-file. The user clicks a single foreground point on a chosen prompt frame; SAM2
-propagates the segmentation mask through the entire sequence without further
-interaction.
+file. The user clicks one or more foreground/background points on a chosen
+prompt frame; SAM2 propagates the segmentation mask through the entire
+sequence without further interaction.
 
 Loss recovery
 -------------
@@ -28,8 +28,10 @@ Input
 -----
 - A directory of RGB image files (JPG/PNG/BMP/TIFF) or a video file
   (MP4/AVI/MOV/MKV), specified via ``cfg.input``.
-- A single (x, y) foreground click on the prompt frame, either provided
-  directly in the config (``cfg.point``) or collected interactively.
+- One or more (x, y) clicks on the prompt frame: left-click for foreground,
+  right-click for background. A single foreground point can be provided
+  directly in the config (``cfg.point``); otherwise clicks are collected
+  interactively (≥1 click required to confirm).
 
 Output
 ------
@@ -46,8 +48,8 @@ Any field can be overridden on the command line with key=value syntax:
     python run_sam2_offline.py input=/data/frames loss_threshold=500
     python run_sam2_offline.py on_loss=skip
 
-Click a point on the displayed first frame to set the foreground prompt.
-Press 'q' or Enter to cancel / confirm after clicking.
+Left-click foreground / right-click background on the displayed prompt frame.
+Press Enter (or Space) to confirm with ≥1 click, or 'q' to cancel.
 Masks are saved as PNG files in the output directory.
 """
 

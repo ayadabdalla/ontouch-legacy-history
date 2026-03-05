@@ -206,7 +206,7 @@ def main():
                 extracted_dirs.append((extracted_folder_path, obj_type))
 
     extracted_dirs.sort(key=lambda x: x[0])
-    for recording_dir, object_body_name in extracted_dirs:
+    for recording_dir, _ in extracted_dirs:
         cfg.TRAJ_PATH = os.path.join(recording_dir, cfg.TRAJ_SUBPATH)
 
         # ------------------------------------------------------------------
