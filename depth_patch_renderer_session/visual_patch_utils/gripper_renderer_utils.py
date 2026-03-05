@@ -89,12 +89,6 @@ def width_to_ctrl(width_series, lo, hi, GRIPPER_MIN_WIDTH_M=0.0, GRIPPER_MAX_WID
 
     wmin, wmax = np.nanmin(w), np.nanmax(w)
 
-    # Normalized 0..1 (with a little tolerance)
-    if wmin >= -0.1 and wmax <= 1.1:
-        u = lo + np.clip(w, 0.0, 1.0) * (hi - lo)
-        logging.info("Treating gripper series as normalized [0..1]; scaled to [%.3f, %.3f].", lo, hi)
-        return u
-
     # Raw command-like (e.g., 0..255)
     if wmax > 3.0:
         u = np.clip(w, lo, hi)

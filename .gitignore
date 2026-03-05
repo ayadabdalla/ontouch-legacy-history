@@ -21,7 +21,9 @@
 *.ply
 *.obj
 data/
-sam3d_postprcoessing/checkpoints
+sam3d_postprocessing/*checkpoints
+sam3d_postprocessing/test_results
+sam3d_postprocessing/*notebook
 # docs
 evaluation/static_grasping/README.md
 

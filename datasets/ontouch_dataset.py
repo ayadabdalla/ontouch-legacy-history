@@ -81,10 +81,13 @@ def _contact_indices(depth_paths: List[str], contact_max_m: float, far_clip_m: f
     idxs = []
     for i, p in enumerate(depth_paths):
         d = read_depth_png(p, far_clip_m=far_clip_m)
+        # breakpoint()
         valid = np.isfinite(d)
         if valid.sum() == 0:
+            # breakpoint()
             continue
         if 0.0 <= float(np.median(d[valid])) <= contact_max_m:
+            
             idxs.append(i)
     return idxs
 
@@ -206,9 +209,10 @@ class DepthToTouchDataset(Dataset):
             right_depth_paths = right_depth_paths[:n_right]
             digit1_paths      = digit1_paths[:n_right]
 
-            # Compute contact indices
+            # Compute contact 
             L_idx = _contact_indices(left_depth_paths,  self.contact_max_m, self.far_clip_m)
             R_idx = _contact_indices(right_depth_paths, self.contact_max_m, self.far_clip_m)
+            # breakpoint()
             if self.require_both_contact:
                 valid_frame_idxs = sorted(set(L_idx) & set(R_idx))
             else:
@@ -231,11 +235,11 @@ class DepthToTouchDataset(Dataset):
             # Build sample list with global indexing
             for i in valid_frame_idxs:
                 if self.side in ("left", "both") and i < n_left and (
-                    not self.require_both_contact and i in L_idx or self.require_both_contact
+                    (not self.require_both_contact and i in L_idx) or self.require_both_contact
                 ):
                     self.samples.append(("left", left_offset + i,i,base_path,manifest))
                 if self.side in ("right", "both") and i < n_right and (
-                    not self.require_both_contact and i in R_idx or self.require_both_contact
+                    (not self.require_both_contact and i in R_idx) or self.require_both_contact
                 ):
                     self.samples.append(("right", right_offset + i,i,base_path,manifest))
             
@@ -395,10 +399,10 @@ if __name__ == "__main__":
     base = "/home/opid30up/ontouch/data/recordings"
     ds = DepthToTouchDataset(
         base_directory_address=base,
-        contact_max_m=0.02,
+        contact_max_m=0.04,
         far_clip_m=10.0,
         side="both",
-        require_both_contact=True,
+        require_both_contact=False,
         rotate_180=True,
         use_colormap=False,           # set True to use 3-ch Turbo inputs
         resize_to=(256, 256),

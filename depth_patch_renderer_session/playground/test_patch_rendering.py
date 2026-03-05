@@ -54,9 +54,9 @@ def main():
             if dir.startswith("extracted_"):
                 extracted_folder_path = os.path.join(root, dir)
                 # Check if there's a corresponding extracted_ folder
-                if os.path.isdir(f"{extracted_folder_path}/cam_renders"):
-                    if len(os.listdir(f"{extracted_folder_path}/cam_renders")) > 0: #don't overwrite if cam_renders already has content
-                        continue
+                # if os.path.isdir(f"{extracted_folder_path}/cam_renders"):
+                #     if len(os.listdir(f"{extracted_folder_path}/cam_renders")) > 0: #don't overwrite if cam_renders already has content
+                #         continue
                 os.makedirs(os.path.join(extracted_folder_path, "cam_renders"), exist_ok=True)
                 if os.path.isdir(extracted_folder_path):
                     file_names.append(extracted_folder_path)
@@ -119,9 +119,9 @@ def main():
 
         # camera-wise calibration matrices
         CAMERA_CALIB_PATHS = {
-            "orbbec": "/home/opid30up/ontouch/calibration/data/orbbec_08_02_1/robotbase_camera_transform_orbbec_08_02_1_fr4.npy",
-            "rs_D435": "/home/opid30up/ontouch/calibration/data/rs_435_09_02/robotbase_camera_transform_rs_435_09_02_fr4.npy",
-            "rs_D405": "/home/opid30up/ontouch/calibration/data/rs_405_09_02/robotbase_camera_transform_rs_405_09_02_fr4.npy",
+            "orbbec": "/home/opid30up/ontouch/calibration/data/orbbec_12_02_1/robotbase_camera_transform_orbbec_12_02_1_fr4.npy",
+            "rs_D435": "/home/opid30up/ontouch/calibration/data/rs_D435_12_02/robotbase_camera_transform_rs_D435_12_02_fr4.npy",
+            "rs_D405": "/home/opid30up/ontouch/calibration/data/rs_D405_12_02/robotbase_camera_transform_rs_D405_12_02_fr4.npy",
         }
 
         CAMERA_TO_WORLD = {}
@@ -143,63 +143,37 @@ def main():
             CAMERA_TO_WORLD
         )
 
+        RMSE_PERCENTILE = 70  # adjust as needed (70–90 common)
+
+        rmse_thresholds = {}
+
+        for key in RECON_KEYS:
+            rmses = []
+
+            for (_, _, _, meta) in poses_by_key[key]:
+                rmse = meta.get("rmse", np.nan)
+                if np.isfinite(rmse):
+                    rmses.append(rmse)
+
+            if len(rmses) > 0:
+                threshold = np.percentile(rmses, RMSE_PERCENTILE)
+                rmse_thresholds[key] = threshold
+                logging.info(
+                    "RMSE threshold for %s = %.6f (p%d over %d samples)",
+                    key, threshold, RMSE_PERCENTILE, len(rmses)
+                )
+            else:
+                rmse_thresholds[key] = np.inf
+                logging.warning(
+                    "No valid RMSE values for %s; threshold set to inf",
+                    key
+                )
+
         # A_inverse = np.load("/home/opid30up/ontouch/calibration/data/orbbec_06_11/robotbase_camera_transform_orbbec_06_11_fr4.npy",allow_pickle=True)
         # A_inverse = np.linalg.inv(A_inverse)
         # B = np.load("/home/opid30up/ontouch/calibration/data/orbbec_08_02_1/robotbase_camera_transform_orbbec_08_02_1_fr4.npy",allow_pickle=True)
         # poses_by_key, Tr = load_recon_poses(cfg.RECON_PATH, RECON_KEYS, np.dot(B, A_inverse))
         # poses_by_key, Tr = load_recon_poses(cfg.RECON_PATH, RECON_KEYS, B)
-
-        # rmse_thresholds = {}
-        # valid_frames_by_key = {}
-
-        for key in RECON_KEYS:
-            poses = poses_by_key[key]
-
-            rmses = np.array([
-                meta.get("rmse", np.nan)
-                for (_, _, _, meta) in poses
-            ])
-            valid_rmse_mask = np.isfinite(rmses)  #removing the frame with infinite values
-
-            if np.sum(valid_rmse_mask) == 0:
-                logging.warning("No valid RMSE values for key %s", key)
-                breakpoint()
-                # invalidate everything
-                for t in range(20,len(poses)):
-                    _, _, _, meta = poses[t]
-                    poses[t] = (None, None, float("nan"), meta)
-                continue
-
-            rmse_threshold = np.percentile(rmses[valid_rmse_mask], 70)  # choose 90 or 95
-
-            filtered_poses = []
-            for t, (p, q, f, meta) in enumerate(poses):
-                rmse = meta.get("rmse", np.nan)
-                # drop invalid rmse
-                if not np.isfinite(rmse):
-                    continue
-                # drop bad rmse
-                if rmse > rmse_threshold:
-                    continue
-                # safety
-                if p is None or q is None:
-                    continue
-                filtered_poses.append((p, q, f, meta))
-
-            poses_by_key[key] = filtered_poses
-            logging.info(
-                "RMSE filter for %s: threshold=%.6f | kept %d / %d frames",
-                key,
-                rmse_threshold,
-                np.sum(rmses <= rmse_threshold),
-                len(poses),
-            )
-
-            Tr = min(len(poses_by_key[k]) for k in RECON_KEYS)
-
-
-        # breakpoint()
-
 
         # Set up renderer & output folder
         out_dir = os.path.join(recording_root_from_traj(cfg.TRAJ_PATH), "cam_renders")
@@ -254,9 +228,9 @@ def main():
             logging.error("No timestamps found, file: %s; falling back to 30 Hz.", TIMESTAMPS_PATH)
 
         if frame_dt is None:
-            frame_dt = 1.0 / 30.0
+            frame_dt = 1.0 / .0
             logging.info("Frame Δt fallback: %.6f s (30.000 Hz).", frame_dt)
-        frame_dt = 1.0/60.0 # TODO: hardcoded maximum frequency with dt almost equals to zero
+        frame_dt = 1.0/100.0 # TODO: hardcoded maximum frequency with dt almost equals to zero
         print("Overriding frame_dt to %.6f s (%.3f Hz) for testing.", frame_dt, 1.0/frame_dt)
 
         # ---- rollout -> saving toggle ----
@@ -267,8 +241,8 @@ def main():
         else:
             rollout_ready = all(series_is_fully_valid(poses_by_key[k]) for k in RECON_KEYS)  # default
 
-        # saving_enabled = bool(rollout_ready)
-        saving_enabled = True # FORCE saving for all sessions
+        saving_enabled = bool(rollout_ready)
+        saving_enabled = True # FORCE saving for all sessions/
         logging.info("Rollout policy=%s | saving_enabled=%s", ROLLOUT_POLICY, saving_enabled)
 
         # ----- frame loop -----
@@ -311,6 +285,26 @@ def main():
                     if Tr > 0:
                         chosen_key, p_sel, q_sel, f_sel, meta_sel = best_pose_by_fitness(poses_by_key, RECON_KEYS, it)
 
+                        # # ---- Per-camera RMSE filtering AFTER best pose selection ----
+                        # rmse_val = float(meta_sel.get("rmse", np.nan)) if meta_sel else np.nan
+                        # rmse_valid = True
+
+                        # if chosen_key is not None:
+                        #     threshold = rmse_thresholds.get(chosen_key, np.inf)
+
+                        #     if not np.isfinite(rmse_val) or rmse_val > threshold:
+                        #         rmse_valid = False
+                        #         p_sel = None
+                        #         q_sel = None
+                        #         logging.debug(
+                        #             "Frame %d rejected | cam=%s | rmse=%.6f > %.6f",
+                        #             frame_idx,
+                        #             chosen_key,
+                        #             rmse_val,
+                        #             threshold
+                        #         )
+
+
                     # Apply pose to sim only if we have a strawberry and plan to save
                     if strawberry and Tr > 0 and saving_enabled and (p_sel is not None and q_sel is not None):
                         mode, body_id, handle, name = strawberry
@@ -324,6 +318,7 @@ def main():
                     # Normalize fields for manifest/logging
                     pose_source  = chosen_key or ""
                     fitness_val  = float(f_sel) if (f_sel is not None and np.isfinite(f_sel)) else np.nan
+                    # pose_success = bool(meta_sel.get("success", False) and rmse_valid)
                     pose_success = bool(meta_sel.get("success", False))
                     last_pose_source = pose_source
                     last_fitness_val = fitness_val
