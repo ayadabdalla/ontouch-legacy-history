@@ -243,7 +243,6 @@ class OnlineObjectReconstructor:
 
             # Track
             pose, source, target, tracker_metrics = self.tracker.update(pcd_robot, raw_corres,camera_name=camera_name)  
-            print(pose)
 
             # Merge tracker-provided metrics if present
             if isinstance(tracker_metrics, dict):
@@ -251,7 +250,7 @@ class OnlineObjectReconstructor:
 
             # Viewer (optional)
             if self.viewer is not None and metrics["fitness"] > STABLE_CONFIG["min_fitness"] and metrics["rmse"] < STABLE_CONFIG["max_rmse_multiplier"] * STABLE_CONFIG["icp_threshold"]:
-                print(f"fitness: {metrics['fitness']}, rmse: {metrics['rmse']}", camera_name)
+                # print(f"fitness: {metrics['fitness']}, rmse: {metrics['rmse']}", camera_name)
                 try:
                     # Initialize reference only once when target is first available
                     if (hasattr(self.viewer, "init_reference") and 

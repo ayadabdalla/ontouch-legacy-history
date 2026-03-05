@@ -2,8 +2,8 @@ import trimesh
 import numpy as np
 import os
 
-MESH_PATH = "/home/opid30up/ontouch/sam3d_postprocessing/test_results/sam3D_output/frame_2/mesh.stl"
-POSE_PATH = "/home/opid30up/ontouch/sam3d_postprocessing/test_results/sam3D_output/frame_/pose.npz"
+MESH_PATH = "/home/opid30up/ontouch/sam3d_postprocessing/test_results/kiwi/sam3D_output/frame_7/mesh.obj"
+POSE_PATH = "/home/opid30up/ontouch/sam3d_postprocessing/test_results/strawberry/sam3D_output/frame_3/pose.npz"
 
 # Load mesh
 mesh = trimesh.load(MESH_PATH, process=False)

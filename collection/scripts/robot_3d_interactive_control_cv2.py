@@ -1876,7 +1876,7 @@ class RobotInteractiveController:
             save_dir = cfg.save_dir
             object_name = cfg.object_name  
 
-            # Find all existing Strawberry folders
+            # Find all existing Strawberry folders 
             if not os.path.exists(save_dir):
                 os.makedirs(save_dir, exist_ok=True)
             existing_dirs = [d for d in os.listdir(save_dir) if d.startswith(object_name)]

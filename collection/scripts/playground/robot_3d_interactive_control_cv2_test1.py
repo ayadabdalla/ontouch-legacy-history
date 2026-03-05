@@ -319,6 +319,7 @@ class RobotInteractiveController:
                     # Load a separate CAD model instance for each camera to avoid shared state issues
                     gt_mesh = o3d.io.read_triangle_mesh(self.gt_mesh_path)
                     vertices = np.asarray(gt_mesh.vertices)
+                    # breakpoint()
                     # vertices /= 1000.0  # Convert from mm to meters
                     # vertices *= 0.2     # Scale down to 20% of original size
                     gt_mesh.vertices = o3d.utility.Vector3dVector(vertices)
@@ -335,8 +336,10 @@ class RobotInteractiveController:
                         width,
                         height,
                     )
+                    # breakpoint()
                     # Get the camera-to-robot transformation
                     cam2robot = self.camera_extrinsics[cam]
+                    # breakpoint()
                     
                     # Instantiate the pose tracker for this camera
                     # Only the first camera gets the viewer to avoid multiple viewer instances
@@ -667,6 +670,7 @@ class RobotInteractiveController:
             # Use current frame poses for synchronization
             pose_data = self.current_frame_poses.get(self.active_camera) if hasattr(self, 'current_frame_poses') else None
             self._display_segmentation_view(pose_data, self.active_camera)
+            print(pose_data)
 
         # Display individual camera feeds
         self._display_individual_camera_feeds()
@@ -729,6 +733,7 @@ class RobotInteractiveController:
         if pose_data[0] is not None:
             # Check if pose is identity matrix (no detection)
             pose_matrix = pose_data[0]
+            # breakpoint()
             if np.allclose(pose_matrix, np.eye(4), atol=1e-6):
                 return overlay  # Skip overlay for identity pose
             
@@ -1442,7 +1447,7 @@ class RobotInteractiveController:
             current_rotation = R.from_matrix(rotation).as_euler("xyz", degrees=False)
             # current_rotation = rotation.copy()
             # current_rotation = R.from_matrix(rotation).as_euler("xyz", degrees=False)
-            current_rotation = rotation
+            current_rotation = current_rotation
 
             # ------- Step size adjustment hotkeys -------
             # sensible bounds (edit to taste)
@@ -1636,7 +1641,7 @@ class RobotInteractiveController:
                 return True
 
             # Execute movement
-            # current_rotation = R.from_euler('xyz', current_rotation, degrees=False)
+            current_rotation = R.from_euler('xyz', current_rotation, degrees=False).as_matrix()
             # current_rotation = current_rotation.as_matrix()
             result = self.robot.call(
                 "set_cartesian_position",
@@ -1697,14 +1702,32 @@ class RobotInteractiveController:
         )
         self.recordings["metadata"]["cameras_used"] = list(self.camera_images.keys())
         self.recordings["metadata"]["realsense_serials"] = self.cfg.REALSENSE_SERIALS
+        self.recordings["metadata"]["camera_to_robot_extrinsics"] = self.camera_extrinsics
+        # Save per-camera depth scale
+        self.recordings["metadata"]["depth_scale"] = self.camera_depth_data_scale
+        # Save GT mesh geometry (vertices + triangles)
+        try:
+            import open3d as o3d
+            gt_mesh = o3d.io.read_triangle_mesh(self.gt_mesh_path)
+
+            self.recordings["metadata"]["gt_mesh"] = {
+                "vertices": np.asarray(gt_mesh.vertices),
+                "triangles": np.asarray(gt_mesh.triangles),
+            }
+
+        except Exception as e:
+            print(f"Warning: Could not save GT mesh: {e}")
+            self.recordings["metadata"]["gt_mesh"] = None
+
+
 
         try:
             i = 0
-            object_name = "Strawberry"  # TODO: make configurable
+            object_name = "kiwi"  # TODO: make configurable
             # Find a unique experiment directory
             while os.path.exists(f"data/{object_name}/{object_name}_{i}"):
                 i += 1
-            experiment_dir = f"data/recordings/{object_name}_{i}"
+            experiment_dir = f"data/{object_name}/{object_name}_{i}"
             os.makedirs(experiment_dir, exist_ok=True)
             filename = os.path.join(experiment_dir, filename)
             np.savez_compressed(filename, **self.recordings)
