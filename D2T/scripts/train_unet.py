@@ -25,7 +25,7 @@ from tqdm import tqdm  # Add tqdm for progress bars
 # ---------- import your dataset (make sure the file is in PYTHONPATH) ----------
 from datasets.ontouch_dataset import DepthToTouchDataset
 from D2T.D2t_utils.unet_utils import ensure_dir, psnr, set_seed
-from D2T.models.unet import UNetSmall
+from D2T.models.unet import UNet
 
 import cv2
 import torch
@@ -33,6 +33,59 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, Subset
 from torchvision import utils as vutils
+
+
+# ---------- Masked losses ----------
+
+def weighted_l1(pred: torch.Tensor, target: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
+    """L1 loss with per-pixel weight map, normalized by total weight."""
+    return (weight * (pred - target).abs()).sum() / weight.sum()
+
+
+def contact_mask_from_depth(x: torch.Tensor) -> torch.Tensor:
+    """Derive binary contact mask from depth input.
+
+    Depth has 0.0 in non-contact (invalid) regions and >0 in contact regions.
+    Returns [B, 1, H, W] float mask (1 = contact, 0 = background).
+    Works for both 1ch and 3ch (colormap) depth inputs.
+    """
+    # any channel > 0 means contact
+    return (x.sum(dim=1, keepdim=True) > 0).float()
+
+
+# ---------- High-frequency (Laplacian) loss ----------
+
+class LaplacianHighFreqLoss(nn.Module):
+    """L1 loss on Laplacian-filtered images to penalise high-frequency mismatches.
+
+    Uses the 4-connected discrete Laplacian (second-order spatial derivative):
+        [[0,  1, 0],
+         [1, -4, 1],
+         [0,  1, 0]]
+    Output is ~0 in smooth regions and large at edges / fine textures,
+    so minimising L1 between filtered pred and GT sharpens fine details.
+    """
+
+    def __init__(self):
+        super().__init__()
+        kernel = torch.tensor([[0., 1., 0.],
+                               [1., -4., 1.],
+                               [0., 1., 0.]])
+        self.register_buffer("kernel", kernel.unsqueeze(0).unsqueeze(0))
+
+    def _laplacian(self, x: torch.Tensor) -> torch.Tensor:
+        """Apply Laplacian per channel via depthwise conv."""
+        C = x.shape[1]
+        k = self.kernel.expand(C, -1, -1, -1)
+        return F.conv2d(x, k, padding=1, groups=C)
+
+    def forward(self, pred: torch.Tensor, target: torch.Tensor,
+                weight: torch.Tensor | None = None) -> torch.Tensor:
+        lap_pred = self._laplacian(pred)
+        lap_target = self._laplacian(target)
+        if weight is not None:
+            return weighted_l1(lap_pred, lap_target, weight)
+        return F.l1_loss(lap_pred, lap_target)
 
 
 # ---------- Paired augments (Mirroring two given tensors across the vertical axis) ----------
@@ -201,6 +254,9 @@ def run_epoch(
     train=True,
     max_steps=-1,
     augment: PairedHFlip | None = None,
+    hf_loss_fn: LaplacianHighFreqLoss | None = None,
+    hf_weight: float = 0.0,
+    mask_alpha: float = 0.0,
 ):
     if train:
         model.train()
@@ -208,8 +264,10 @@ def run_epoch(
         model.eval()
 
     total_l1 = 0.0
+    total_hf = 0.0
     total_psnr = 0.0
     steps = 0
+    use_mask = mask_alpha > 0
 
     # Enable AMP only if a scaler is provided *and* enabled
     amp_enabled = scaler is not None and getattr(scaler, "is_enabled", lambda: False)()
@@ -229,33 +287,51 @@ def run_epoch(
             device_type="cuda", dtype=torch.float16, enabled=amp_enabled
         ):
             y_hat = model(x)
-            l1 = F.l1_loss(y_hat, y)
+
+            # Build per-pixel weight map from depth contact mask
+            if use_mask:
+                mask = contact_mask_from_depth(x)      # [B, 1, H, W]
+                weight = 1.0 + mask_alpha * mask        # bg=1, contact=1+α
+                l1 = weighted_l1(y_hat, y, weight)
+            else:
+                weight = None
+                l1 = F.l1_loss(y_hat, y)
+
+            loss = l1
+            if hf_loss_fn is not None and hf_weight > 0:
+                hf = hf_loss_fn(y_hat, y, weight=weight)
+                loss = loss + hf_weight * hf
 
         if train:
             optimizer.zero_grad(set_to_none=True)
             if amp_enabled:
-                # Correct AMP usage: scale -> backward -> step -> update
-                scaler.scale(l1).backward()
+                scaler.scale(loss).backward()
                 scaler.step(optimizer)
                 scaler.update()
             else:
-                l1.backward()
+                loss.backward()
                 optimizer.step()
 
         with torch.no_grad():
             batch_psnr = psnr(y_hat.detach(), y)
+            if hf_loss_fn is not None and hf_weight > 0:
+                total_hf += float(hf.detach().item())
 
         total_l1 += float(l1.detach().item())
         total_psnr += float(batch_psnr.detach().item())
         steps += 1
 
         # Update tqdm progress bar
-        loop.set_postfix(L1=total_l1 / steps, PSNR=total_psnr / steps)
+        postfix = {"L1": total_l1 / steps, "PSNR": total_psnr / steps}
+        if hf_weight > 0:
+            postfix["HF"] = total_hf / steps
+        loop.set_postfix(**postfix)
 
         if (max_steps > 0) and (steps >= max_steps):
             break
 
-    return total_l1 / steps, total_psnr / steps
+    avg_hf = total_hf / steps if steps > 0 else 0.0
+    return total_l1 / steps, total_psnr / steps, avg_hf
 
 
 # ---------- Main ----------
@@ -263,7 +339,8 @@ def run_epoch(
 
 # Update the main function to include wandb logging
 def main():
-    args = OmegaConf.load("D2T/cfg/train_unet.yaml")
+    cfg_path = "D2T/cfg/train_unet.yaml"
+    args = OmegaConf.load(cfg_path)
     set_seed(args.seed)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -277,10 +354,13 @@ def main():
     # Initialize wandb
     wandb.init(
         group="touch_utn",
-        project="depth_to_touch",  # Replace with your wandb project name
+        project="depth_to_touch",
         config=OmegaConf.to_container(args, resolve=True),
-        name=outdir.name,  # Use the output directory name as the run name
+        name=outdir.name,
+        tags=["2026-02-16"],
     )
+    # Save the raw YAML config file to wandb
+    wandb.save(cfg_path, policy="now")
 
     # Build dataset
     ds_full = DepthToTouchDataset(
@@ -356,7 +436,7 @@ def main():
     )
 
     # Model/Optim
-    model = UNetSmall(in_ch=in_ch, out_ch=3, base=64, bilinear=True).to(device)
+    model = UNet(in_ch=in_ch, out_ch=3, base=128, bilinear=True).to(device)
     opt = torch.optim.AdamW(
         model.parameters(), lr=args.lr, weight_decay=args.weight_decay
     )
@@ -367,8 +447,13 @@ def main():
     # Optional simple paired augmentation
     augment = PairedHFlip(p=0.5)
 
+    # High-frequency loss and contact-mask weighting
+    hf_weight = getattr(args, "hf_weight", 0.0)
+    hf_loss_fn = LaplacianHighFreqLoss().to(device) if hf_weight > 0 else None
+    mask_alpha = getattr(args, "mask_alpha", 0.0)
+
     for epoch in range(1, args.epochs + 1):
-        train_l1, train_psnr = run_epoch(
+        train_l1, train_psnr, train_hf = run_epoch(
             model,
             train_loader,
             opt,
@@ -377,26 +462,34 @@ def main():
             train=True,
             max_steps=args.max_train_steps,
             augment=augment,
+            hf_loss_fn=hf_loss_fn,
+            hf_weight=hf_weight,
+            mask_alpha=mask_alpha,
         )
         with torch.no_grad():
-            val_l1, val_psnr = run_epoch(
-                model, val_loader, opt, device, scaler=None, train=False
+            val_l1, val_psnr, val_hf = run_epoch(
+                model, val_loader, opt, device, scaler=None, train=False,
+                hf_loss_fn=hf_loss_fn, hf_weight=hf_weight,
+                mask_alpha=mask_alpha,
             )
 
+        hf_str = f" HF={train_hf:.4f}" if hf_weight > 0 else ""
         print(
-            f"Epoch {epoch:03d} | train L1={train_l1:.4f} PSNR={train_psnr:.2f} | val L1={val_l1:.4f} PSNR={val_psnr:.2f}"
+            f"Epoch {epoch:03d} | train L1={train_l1:.4f}{hf_str} PSNR={train_psnr:.2f} | val L1={val_l1:.4f} PSNR={val_psnr:.2f}"
         )
 
         # Log metrics to wandb
-        wandb.log(
-            {
-                "epoch": epoch,
-                "train/l1": train_l1,
-                "train/psnr": train_psnr,
-                "val/l1": val_l1,
-                "val/psnr": val_psnr,
-            }
-        )
+        log_dict = {
+            "epoch": epoch,
+            "train/l1": train_l1,
+            "train/psnr": train_psnr,
+            "val/l1": val_l1,
+            "val/psnr": val_psnr,
+        }
+        if hf_weight > 0:
+            log_dict["train/hf_loss"] = train_hf
+            log_dict["val/hf_loss"] = val_hf
+        wandb.log(log_dict)
 
         # Save best
         if val_l1 < best_val:
@@ -443,13 +536,19 @@ def main():
     model.load_state_dict(ckpt["model"])
     model.eval()
 
-    test_l1, test_psnr = run_epoch(
-        model, test_loader, opt, device, scaler=None, train=False
+    test_l1, test_psnr, test_hf = run_epoch(
+        model, test_loader, opt, device, scaler=None, train=False,
+        hf_loss_fn=hf_loss_fn, hf_weight=hf_weight,
+        mask_alpha=mask_alpha,
     )
-    print(f"TEST | L1={test_l1:.4f} PSNR={test_psnr:.2f}")
+    hf_str = f" HF={test_hf:.4f}" if hf_weight > 0 else ""
+    print(f"TEST | L1={test_l1:.4f}{hf_str} PSNR={test_psnr:.2f}")
 
     # Log test metrics to wandb
-    wandb.log({"test/l1": test_l1, "test/psnr": test_psnr})
+    test_log = {"test/l1": test_l1, "test/psnr": test_psnr}
+    if hf_weight > 0:
+        test_log["test/hf_loss"] = test_hf
+    wandb.log(test_log)
 
     # Save a final test preview grid (first batch)
     for batch in test_loader:

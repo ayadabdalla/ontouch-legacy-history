@@ -224,7 +224,7 @@ class OnlineObjectReconstructor:
                     good = (indices >= 0) & valid
                     if np.any(good):
                         src_idx = indices[good].astype(np.int32)
-
+                        print("Found", src_idx.shape[0], "valid seeding correspondences.")
                         # --- NEW: use manually-picked target indices if available ---
                         if self.manual_ref_indices is not None and self.manual_ref_indices.shape[0] == indices.shape[0]:
                             manual_refs_M = self.manual_ref_indices[valid_mask]
@@ -232,12 +232,15 @@ class OnlineObjectReconstructor:
                             if ref_idx_good.shape[0] == src_idx.shape[0]:
                                 raw_corres = np.stack([src_idx, ref_idx_good], axis=1)
                                 logger.info("Using manually-picked reference indices.")
+                                print("Using manually-picked reference indices.")
                             else:
                                 # fallback to trivial mapping if filtering changed counts
                                 raw_corres = np.stack([src_idx, np.arange(src_idx.size, dtype=np.int32)], axis=1)
+                                print("Warning: manual reference indices count mismatch after filtering; using trivial fallback.")
                         else:
                             # trivial fallback
-                            raw_corres = np.stack([src_idx, np.arange(src_idx.size, dtype=np.int32)], axis=1) # generate an ascending ordered list of target indices if no manual target indices are provided
+                            raw_corres = np.stack([src_idx, np.arange(src_idx.size, dtype=np.int32)], axis=1)
+                            print("Using trivial fallback for reference indices.")
             else:
                 raw_corres = None
 
@@ -286,6 +289,7 @@ class OnlineObjectReconstructor:
             metrics["success"] = True
 
         except Exception as e:
+            print("update exception:", e)
             logger.error(f"Update failed: {e}")
             pose = self.get_pose()
             metrics["success"] = False
