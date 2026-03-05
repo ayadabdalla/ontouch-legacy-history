@@ -74,6 +74,16 @@ def find_object_body(model, object_body_name: str = "strawberry"):
             gname = mj.mj_id2name(model, mj.mjtObj.mjOBJ_GEOM, g) or ""
             if name_lower in gname.lower():
                 candidates.append(int(model.geom_bodyid[g]))
+    # Fallback: search mesh asset names, then find the body via its geom
+    # (mirrors the fallback in patch_object_mesh_in_xml)
+    if not candidates:
+        for m in range(model.nmesh):
+            mname = mj.mj_id2name(model, mj.mjtObj.mjOBJ_MESH, m) or ""
+            if name_lower in mname.lower():
+                for g in range(model.ngeom):
+                    if (model.geom_type[g] == mj.mjtGeom.mjGEOM_MESH
+                            and model.geom_dataid[g] == m):
+                        candidates.append(int(model.geom_bodyid[g]))
     if not candidates:
         logging.warning("No '%s' body found. Will skip object motion.", object_body_name)
         return None

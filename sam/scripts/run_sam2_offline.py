@@ -4,12 +4,25 @@ file. The user clicks a single foreground point on a chosen prompt frame; SAM2
 propagates the segmentation mask through the entire sequence without further
 interaction.
 
-If the object is lost (mask area drops below ``loss_threshold`` pixels), the
-script pauses, displays the first lost frame, and invites the user to click a
-new foreground point to re-initialize tracking. SAM2 is then re-run with all
-accumulated prompts (original + recovery points) so the full sequence is
-re-tracked in one pass. This loop repeats until no more lost frames remain or
-the user presses Q to skip further recovery.
+Loss recovery
+-------------
+When the tracked object is lost (mask area at or below ``loss_threshold``
+pixels), the behaviour depends on ``on_loss``:
+
+  interactive (default)
+    The first lost frame is displayed. The user clicks a new foreground point
+    to re-initialize tracking, presses S to skip the frame with an empty mask,
+    or presses Q to stop and save what has been accumulated so far. SAM2 is
+    re-run with all prompts accumulated to that point. This repeats until no
+    lost frames remain or the user stops.
+
+  skip
+    Lost frames are filled with empty masks automatically and processing
+    continues. No user interaction required.
+
+  stop
+    Processing stops at the first lost frame. All remaining frames are saved
+    as empty masks. No user interaction required.
 
 Input
 -----
@@ -31,6 +44,7 @@ Any field can be overridden on the command line with key=value syntax:
     python run_sam2_offline.py input=/data/frames
     python run_sam2_offline.py input=/data/frames point=[320,240] save_overlays=false
     python run_sam2_offline.py input=/data/frames loss_threshold=500
+    python run_sam2_offline.py on_loss=skip
 
 Click a point on the displayed first frame to set the foreground prompt.
 Press 'q' or Enter to cancel / confirm after clicking.
@@ -246,20 +260,22 @@ class SAM2OfflinePredictor:
 # ──────────────────────────────────────────────────────────────────────────────
 # Saving helpers
 # ──────────────────────────────────────────────────────────────────────────────
-def save_masks_npy(masks: dict[int, np.ndarray], output_dir: str, camera_name: str):
+def save_masks_npy(masks: dict[int, np.ndarray], npy_dir: str, camera_name: str):
     """Append/update this camera's masks in segmentation_masks.npy.
 
-    The file lives in the parent of output_dir and stores a dict:
+    The file lives in npy_dir and stores a dict:
         { camera_name: np.ndarray (N, H, W) uint8 }
     If the file already exists it is loaded first so other cameras are preserved.
     """
-    npy_path = Path(output_dir).parent / "segmentation_masks.npy"
+    os.makedirs(npy_dir, exist_ok=True)
+    npy_path = Path(npy_dir) / "segmentation_masks.npy"
     sorted_frames = sorted(masks)
     masks_array = np.stack([masks[i] for i in sorted_frames])  # (N, H, W)
 
     data: dict = np.load(npy_path, allow_pickle=True) if npy_path.exists() else {}
-    # convert to dict befpre accessing the numpy array by key
-    data = data.item() if isinstance(data, np.ndarray) and data.dtype == object else dict(data)
+    # np.load returns a 0-d object array wrapping the dict, or an empty array for empty files.
+    if isinstance(data, np.ndarray):
+        data = data.item() if data.ndim == 0 else {}
     data[camera_name] = masks_array
     np.save(npy_path, data)
     print(f"Saved masks for '{camera_name}' ({len(sorted_frames)} frames, "
@@ -316,35 +332,142 @@ def detect_lost_frames(
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Entry point
+# Run discovery
 # ──────────────────────────────────────────────────────────────────────────────
-def main():
-    cfg_path = Path(__file__).parent.parent / "config" / "run_sam2_offline.yaml"
-    cfg = OmegaConf.load(cfg_path)
-    cfg = OmegaConf.merge(cfg, OmegaConf.from_cli())
-    OmegaConf.to_container(cfg, resolve=True, throw_on_missing=True)  # validates required fields
+def discover_recordings(cfg) -> list[dict]:
+    """
+    Traverse the filesystem under ``cfg.input_base`` to build a flat list of
+    segmentation runs.
 
-    loss_threshold: int = OmegaConf.select(cfg, "loss_threshold", default=200)
-    camera_name: str = OmegaConf.select(cfg, "camera_name", default=Path(cfg.input).name)
+    Layout expected on disk::
 
-    predictor = SAM2OfflinePredictor(model_cfg=cfg.config, checkpoint=cfg.checkpoint)
-    if cfg.point is not None:
-        initial_points: list[Point] = [(*cfg.point, 1)]  # config point is always foreground
+        {input_base}/{type}/{type}_{n}/extracted_recording_{ts}/{camera.dir}
+
+    For each (object-type, instance, recording, camera) combination where the
+    input directory exists and has not already been processed (output absent),
+    a run dict is appended::
+
+        {
+          "input":        str path to colour-image directory,
+          "output":       str path where masks will be saved,
+          "camera_name":  str key written into segmentation_masks.npy,
+          "prompt_frame": int,
+          "point":        [x, y] or None,
+          "label":        human-readable "{type}/{instance}/{recording}/{camera}",
+        }
+    """
+    input_base = Path(cfg.input_base)
+    output_subdir: str = OmegaConf.select(cfg, "output_subdir", default="segmentation_masks/sam2_output")
+    cameras = cfg.cameras  # list of {name, dir}
+
+    # Determine which object-type directories to visit.
+    if OmegaConf.select(cfg, "objects") is None:
+        obj_dirs = sorted(p for p in input_base.iterdir() if p.is_dir())
+    else:
+        obj_dirs = [input_base / obj_type for obj_type in cfg.objects]
+
+    runs: list[dict] = []
+    for obj_dir in obj_dirs:
+        if not obj_dir.is_dir():
+            print(f"WARNING: object dir not found, skipping: {obj_dir}")
+            continue
+        obj_type = obj_dir.name
+
+        # Each instance dir is named "{type}_{n}"
+        instance_dirs = sorted(
+            p for p in obj_dir.iterdir()
+            if p.is_dir() and p.name.startswith(f"{obj_type}_")
+        )
+        for inst_dir in instance_dirs:
+            # Each instance has one extracted_recording_* subdirectory.
+            recording_dirs = sorted(
+                p for p in inst_dir.iterdir()
+                if p.is_dir() and p.name.startswith("extracted_recording_")
+            )
+            for rec_dir in recording_dirs:
+                for cam in cameras:
+                    input_path = rec_dir / cam.dir
+                    # PNG masks go in a per-camera subdirectory; npy is one level above.
+                    masks_dir = rec_dir / output_subdir / cam.name
+                    npy_dir   = rec_dir / Path(output_subdir).parent
+                    label = f"{obj_type}/{inst_dir.name}/{rec_dir.name}/{cam.name}"
+
+                    if not input_path.is_dir():
+                        print(f"SKIP (no input): {label}")
+                        continue
+
+                    if masks_dir.is_dir() and any(masks_dir.glob("*_mask.png")):
+                        print(f"SKIP (already done): {label}")
+                        continue
+
+                    runs.append({
+                        "input": str(input_path),
+                        "output": str(masks_dir),
+                        "npy_dir": str(npy_dir),
+                        "camera_name": cam.name,
+                        "prompt_frame": int(OmegaConf.select(cfg, "prompt_frame", default=0)),
+                        "point": OmegaConf.select(cfg, "point", default=None),
+                        "label": label,
+                    })
+
+    return runs
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Recovery action
+# ──────────────────────────────────────────────────────────────────────────────
+def get_recovery_action(
+    frame_bgr: np.ndarray, frame_idx: int, on_loss: str, clicker: "ClickPrompt",
+) -> tuple[str, list[Point]]:
+    """
+    Determine the recovery action for a lost frame.
+
+    on_loss='skip'        → always return ('skip', []) without interaction
+    on_loss='stop'        → always return ('stop', []) without interaction
+    on_loss='interactive' → display the lost frame and collect clicks:
+        Enter/Space + ≥1 click → ('reinit', [(x,y,label),...])
+        'S'                    → ('skip',   [])
+        'Q'                    → ('stop',   [])
+    """
+    if on_loss == "skip":
+        print(f"Frame {frame_idx}: lost — auto-skipping (empty mask).")
+        return ("skip", [])
+
+    if on_loss == "stop":
+        print(f"Frame {frame_idx}: lost — stopping (on_loss=stop).")
+        return ("stop", [])
+
+    # interactive
+    return clicker.get_recovery_action(frame_bgr, frame_idx)
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Single-run segmentation loop (extracted for reuse)
+# ──────────────────────────────────────────────────────────────────────────────
+def run_single(predictor: "SAM2OfflinePredictor", run: dict, loss_threshold: int, save_overlays_flag: bool, on_loss: str = "interactive"):
+    input_path: str = run["input"]
+    output_path: str = run["output"]
+    camera_name: str = run["camera_name"]
+    prompt_frame: int = run["prompt_frame"]
+
+    if run["point"] is not None:
+        initial_points: list[Point] = [(*run["point"], 1)]
         print(f"Using provided point: {initial_points[0][:2]} (foreground)")
     else:
-        prompt_frame_bgr = read_frame_at(cfg.input, cfg.prompt_frame)
+        prompt_frame_bgr = read_frame_at(input_path, prompt_frame)
         initial_points = predictor.prompt_from_clicks(prompt_frame_bgr)
         if not initial_points:
-            sys.exit(1)
+            print("No points selected — skipping this run.")
+            return
 
-    frame_paths = load_frame_paths(cfg.input) if Path(cfg.input).is_dir() else []
-    prompts: list[tuple[int, list[Point]]] = [(cfg.prompt_frame, initial_points)]
+    frame_paths = load_frame_paths(input_path) if Path(input_path).is_dir() else []
+    prompts: list[tuple[int, list[Point]]] = [(prompt_frame, initial_points)]
     accumulated_masks: dict[int, np.ndarray] = {}
-    segment_start = 0  # first frame index to accept from the current run
+    segment_start = 0
 
     while True:
         print(f"\nRunning SAM2 with {len(prompts)} prompt(s)…")
-        masks = predictor.run(cfg.input, prompts)
+        masks = predictor.run(input_path, prompts)
 
         n_frames = len(frame_paths) if frame_paths else (max(masks.keys()) + 1 if masks else 0)
         lost = detect_lost_frames(masks, n_frames, loss_threshold)
@@ -361,13 +484,12 @@ def main():
         done = False
 
         for first_lost in new_lost:
-            # Accumulate good frames before this lost frame.
             accumulated_masks.update(
                 {k: v for k, v in masks.items() if last_good_end <= k < first_lost}
             )
 
-            lost_frame = read_frame_at(cfg.input, first_lost).copy()
-            action, points = clicker.get_recovery_action(lost_frame, first_lost)
+            lost_frame = read_frame_at(input_path, first_lost).copy()
+            action, points = get_recovery_action(lost_frame, first_lost, on_loss, clicker)
 
             if action == "stop":
                 empty = np.zeros_like(next(iter(masks.values())))
@@ -392,16 +514,47 @@ def main():
         if done:
             break
         if not rerun:
-            # All lost frames were skipped — accept remaining good frames and finish.
             accumulated_masks.update({k: v for k, v in masks.items() if k >= last_good_end})
             print(f"All lost frames skipped — {len(accumulated_masks)} mask(s) total.")
             break
 
-    save_masks(accumulated_masks, frame_paths, cfg.output)
-    if cfg.save_overlays and frame_paths:
-        save_overlays(accumulated_masks, frame_paths, cfg.output)
+    save_masks(accumulated_masks, frame_paths, output_path)
+    if save_overlays_flag and frame_paths:
+        save_overlays(accumulated_masks, frame_paths, output_path)
     if accumulated_masks:
-        save_masks_npy(accumulated_masks, cfg.output, camera_name)
+        save_masks_npy(accumulated_masks, run["npy_dir"], camera_name)
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Entry point
+# ──────────────────────────────────────────────────────────────────────────────
+def main():
+    cfg_path = Path(__file__).parent.parent / "config" / "run_sam2_offline.yaml"
+    cfg = OmegaConf.load(cfg_path)
+    cfg = OmegaConf.merge(cfg, OmegaConf.from_cli())
+
+    loss_threshold: int = OmegaConf.select(cfg, "loss_threshold", default=0)
+    save_overlays_flag: bool = bool(OmegaConf.select(cfg, "save_overlays", default=True))
+    on_loss: str = OmegaConf.select(cfg, "on_loss", default="interactive")
+
+    runs = discover_recordings(cfg)
+    if not runs:
+        print("No valid runs discovered — check input_base and objects in the config.")
+        sys.exit(1)
+
+    print(f"\nDiscovered {len(runs)} run(s):")
+    for i, r in enumerate(runs):
+        print(f"  [{i+1:3d}] {r['label']}")
+
+    predictor = SAM2OfflinePredictor(model_cfg=cfg.config, checkpoint=cfg.checkpoint)
+
+    for run_idx, run in enumerate(runs):
+        print(f"\n{'='*60}")
+        print(f"Run {run_idx + 1}/{len(runs)}: {run['label']}")
+        print(f"  Input:  {run['input']}")
+        print(f"  Output: {run['output']}")
+        print(f"{'='*60}")
+        run_single(predictor, run, loss_threshold, save_overlays_flag, on_loss)
 
 
 if __name__ == "__main__":

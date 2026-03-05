@@ -10,8 +10,11 @@ frame-by-frame, and renders the scene from the fingertip camera viewpoints.
 -------------------------------------------------------------------------------
 INPUTS
 -------------------------------------------------------------------------------
-Config file  (config/visual_patch_renderer.yaml):
-    Parent_path          str   — root directory walked to find recordings
+Config file  (config/gen_touched_depth_patch_real_to_sim.yaml):
+    Objects_parent_path  str   — root directory walked recursively to find all
+                                 recording instances across multiple object types
+                                 and object instances.  Any subdir whose name
+                                 starts with EXTRACTED_DIR_PREFIX is processed.
     EXTRACTED_DIR_PREFIX str   — prefix that identifies recording subdirs
     OUTPUT_DIR_NAME      str   — output subdir name; dirs with a non-empty
                                  output subdir are skipped
@@ -19,11 +22,20 @@ Config file  (config/visual_patch_renderer.yaml):
     MJ_XML               str   — MuJoCo scene XML (see XML requirements below)
     OBJECT_BODY_NAME     str   — substring matched (case-insensitive) against
                                  body/mesh names in the XML to locate the object
-    OBJECT_MESH_PATH     str   — .obj mesh substituted for the object body mesh
-    OBJECT_SCALE_PATH    str   — optional .npz with key "scale" (3,); if absent
-                                 the mesh is loaded at its original scale
+    MESH_DIR_SUBPATH     str   — relative dir within each recording dir to search
+                                 for a .obj mesh file (first match is used)
+    SCALE_RELATIVE_SUBPATH str — optional relative path within recording dir to
+                                 an .npz with key "scale" (3,); null to skip
+    CAM_TO_ROBOT_PATH    str   — optional .npy (4×4) or .npz containing the
+                                 camera-to-robot transform; applied only when
+                                 T_robot_from_cad is absent from tracker output;
+                                 null to skip
     TRAJ_SUBPATH         str   — path relative to recording dir for joint traj
-    RECON_SUBPATH        str   — path relative to recording dir for pose file
+    RECON_SUBPATH        str   — path relative to recording dir for the pose files
+                                 directory (e.g. "offline_pose_tracker")
+    RECON_FILE_PATTERN   str   — filename pattern within RECON_SUBPATH; {key} is
+                                 replaced with each camera key, e.g.
+                                 "{key}_object_pose.npz" -> "orbbec_object_pose.npz"
     TIMESTAMPS_SUBPATH   str   — path relative to recording root for timestamps
 
   Data / behaviour:
@@ -43,8 +55,8 @@ Recording data  ({recording_dir} = each matched subdir under Parent_path):
         .npy, float, shape (T, 7) — robot arm joint positions in degrees or
         radians (auto-detected and converted); T = trajectory length.
 
-    {recording_dir}/{RECON_SUBPATH}
-        .npz from the offline ICP pose tracker. Expected keys:
+    {recording_dir}/{RECON_SUBPATH}/{RECON_FILE_PATTERN.format(key=key)}
+        One .npz per camera key from the offline ICP pose tracker. Expected keys:
             T_robot_from_cad  (N,4,4) float — object pose in robot/world frame
                               (preferred; used when present)
             T_camera_from_cad (N,4,4) float — object pose in camera frame
@@ -55,9 +67,11 @@ Recording data  ({recording_dir} = each matched subdir under Parent_path):
         Frames missing from the sparse index get a None pose and are filled with
         a zero-position identity-quaternion dummy; their "success" flag is False.
 
-    NOTE on coordinate frame: no camera-to-world transformation is applied by
-    this script. The offline tracker is expected to output poses already in the
-    robot/world frame via T_robot_from_cad.
+    NOTE on coordinate frame: when T_robot_from_cad is present in the tracker
+    output it is used directly (pose already in robot/world frame).  Otherwise,
+    if CAM_TO_ROBOT_PATH is set the script loads the 4×4 camera-to-robot matrix
+    and applies it to T_camera_from_cad.  If neither is available,
+    T_camera_from_cad is used as-is (camera == world frame fallback).
 
     {recording_root}/{TIMESTAMPS_SUBPATH}  [optional]
         .npy, float, shape (T,) — wall-clock timestamps in seconds aligned to
@@ -101,6 +115,8 @@ OUTPUTS   ({recording_root}/{OUTPUT_DIR_NAME}/)
             rgb_{cam}    object  (N,) — absolute paths to RGB images per camera
             depth_{cam}  object  (N,) — absolute paths to depth images per camera
 """
+import contextlib
+import glob as glob_module
 import os
 import time
 import logging
@@ -110,35 +126,109 @@ import imageio.v2 as iio
 from depth_patch_renderer_session.depth_patch_utils.math_renderer_utils import maybe_deg2rad
 from depth_patch_renderer_session.depth_patch_utils.robot_renderer_utils import ensure_Tx7
 from depth_patch_renderer_session.depth_patch_utils.gripper_renderer_utils import load_gripper_width_series
-from depth_patch_renderer_session.depth_patch_utils.camera_3d_pose_renderer_utils import best_pose_by_fitness, load_offline_tracker_poses, series_is_fully_valid
+from depth_patch_renderer_session.depth_patch_utils.camera_3d_pose_renderer_utils import best_pose_by_fitness, load_offline_tracker_poses
 from depth_patch_renderer_session.depth_patch_utils.file_readers_utils import recording_root_from_traj
 from depth_patch_renderer_session.depth_patch_utils import DepthPatchRenderer
 from omegaconf import OmegaConf
 
 logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(message)s')
 # ------------------ config ------------------
-CFG_PATH = "config/visual_patch_renderer.yaml"
+CFG_PATH = "config/gen_touched_depth_patch_real_to_sim.yaml"
 cfg = OmegaConf.load(CFG_PATH)
 # ------------------ main ------------------
+def _load_cam_to_robot(path):
+    """Load a 4×4 camera-to-robot matrix from a .npy or .npz file."""
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".npy":
+        mat = np.load(path)
+    elif ext == ".npz":
+        d = np.load(path, allow_pickle=True)
+        mat = None
+        for key in ("cam_to_robot", "T_cam_to_robot", "T", "matrix", "transform"):
+            if key in d:
+                mat = d[key]
+                break
+        if mat is None:
+            raise KeyError(f"None of the expected keys found in {path}: {list(d.keys())}")
+    else:
+        raise ValueError(f"Unsupported cam-to-robot file extension: {ext}")
+    mat = np.asarray(mat)
+    if mat.shape != (4, 4):
+        raise ValueError(f"cam_to_robot must be (4,4), got {mat.shape}")
+    return mat
+
+
 def main():
-    # Load model from file path (no inline XML)
-    collection_dir = cfg.Parent_path
-    extracted_dirs = []
-    for root, dirs, _ in os.walk(collection_dir):
-        for subdir in dirs:
-            if subdir.startswith(cfg.EXTRACTED_DIR_PREFIX):
-                extracted_folder_path = os.path.join(root, subdir)
-                existing_output_dir = os.path.join(extracted_folder_path, cfg.OUTPUT_DIR_NAME)
-                if os.path.isdir(existing_output_dir) and os.listdir(existing_output_dir):
+    # ------------------------------------------------------------------
+    # Load camera-to-robot transform once (used for all recordings when
+    # the offline tracker did not save T_robot_from_cad).
+    # ------------------------------------------------------------------
+    cam_to_robot = None
+    cam_to_robot_path = cfg.get("CAM_TO_ROBOT_PATH", None)
+    if cam_to_robot_path and os.path.isfile(str(cam_to_robot_path)):
+        try:
+            cam_to_robot = _load_cam_to_robot(cam_to_robot_path)
+            logging.info("Loaded cam-to-robot transform from: %s", cam_to_robot_path)
+        except Exception as e:
+            logging.warning("Could not load cam-to-robot matrix from %s: %s", cam_to_robot_path, e)
+    elif cam_to_robot_path:
+        logging.warning("CAM_TO_ROBOT_PATH set but file not found: %s", cam_to_robot_path)
+
+    # ------------------------------------------------------------------
+    # Walk Objects_parent_path recursively to collect all recording dirs
+    # across all object types and object instances.
+    # ------------------------------------------------------------------
+    # Structure: Objects_parent_path/<obj_type>/<instance>/<extracted_recording>/
+    # OBJECTS_TO_PROCESS: {obj_type: [instance_names] or null (= all instances)}
+    collection_dir = cfg.Objects_parent_path
+    objects_to_process = OmegaConf.to_container(cfg.OBJECTS_TO_PROCESS, resolve=True)
+    extracted_dirs = []  # list of (path, obj_type)
+    for obj_type, instances_filter in sorted(objects_to_process.items()):
+        obj_type_path = os.path.join(collection_dir, obj_type)
+        if not os.path.isdir(obj_type_path):
+            logging.warning("Object type dir not found: %s; skipping.", obj_type_path)
+            continue
+        for instance in sorted(os.listdir(obj_type_path)):
+            if instances_filter is not None and instance not in instances_filter:
+                continue
+            instance_path = os.path.join(obj_type_path, instance)
+            if not os.path.isdir(instance_path):
+                continue
+            for recording in sorted(os.listdir(instance_path)):
+                if not recording.startswith(cfg.EXTRACTED_DIR_PREFIX):
                     continue
-                extracted_dirs.append(extracted_folder_path)
+                extracted_folder_path = os.path.join(instance_path, recording)
+                if not os.path.isdir(extracted_folder_path):
+                    continue
+                existing_output_dir = os.path.join(extracted_folder_path, cfg.OUTPUT_DIR_NAME)
+                if not cfg.get("OVERWRITE", False) and os.path.isdir(existing_output_dir) and os.listdir(existing_output_dir):
+                    continue
+                extracted_dirs.append((extracted_folder_path, obj_type))
 
-    extracted_dirs.sort()
-    for recording_dir in extracted_dirs:
+    extracted_dirs.sort(key=lambda x: x[0])
+    for recording_dir, object_body_name in extracted_dirs:
         cfg.TRAJ_PATH = os.path.join(recording_dir, cfg.TRAJ_SUBPATH)
-        cfg.RECON_PATH = os.path.join(recording_dir, cfg.RECON_SUBPATH)
 
-        # Initialize reusable depth patch renderer
+        # ------------------------------------------------------------------
+        # Discover per-recording mesh and optional scale file.
+        # ------------------------------------------------------------------
+        mesh_dir = os.path.join(recording_dir, cfg.MESH_DIR_SUBPATH)
+        obj_files = sorted(glob_module.glob(os.path.join(mesh_dir, "*.obj")))
+        if not obj_files:
+            logging.warning("No .obj mesh found under %s; skipping recording.", mesh_dir)
+            continue
+        mesh_path = obj_files[0]
+        if len(obj_files) > 1:
+            logging.warning("Multiple .obj files found; using: %s", mesh_path)
+
+        scale_path = None
+        scale_subpath = cfg.get("SCALE_RELATIVE_SUBPATH", None)
+        if scale_subpath:
+            candidate = os.path.join(recording_dir, scale_subpath)
+            if os.path.isfile(candidate):
+                scale_path = candidate
+
+        # Initialize reusable depth patch renderer (per recording, as mesh differs)
         depth_renderer = DepthPatchRenderer(
             scene_xml_path=cfg.MJ_XML,
             render_width=cfg.RENDER_W,
@@ -146,8 +236,8 @@ def main():
             gripper_min_width_m=cfg.GRIPPER_MIN_WIDTH_M,
             gripper_max_width_m=cfg.GRIPPER_MAX_WIDTH_M,
             gripper_default_cmd=cfg.GRIPPER_DEFAULT_CMD,
-            object_mesh_path=cfg.OBJECT_MESH_PATH,
-            object_scale_path=cfg.get("OBJECT_SCALE_PATH", None),
+            object_mesh_path=mesh_path,
+            object_scale_path=scale_path,
             object_body_name=cfg.OBJECT_BODY_NAME,
         )
 
@@ -160,23 +250,29 @@ def main():
         widths = load_gripper_width_series(cfg.TRAJ_PATH)
         n_gripper_frames = len(widths) if widths is not None else 0
 
-        # Load reconstructor poses (optional strawberry)
+        # Load reconstructor poses — one NPZ file per camera key
         RECON_KEYS = list(getattr(cfg, "RECON_KEYS", ["orbbec"]))
-        ROLLOUT_POLICY = str(getattr(cfg, "ROLLOUT_POLICY", "ALL_FULL")).upper()
+        recon_subdir = os.path.join(recording_dir, cfg.RECON_SUBPATH)
+        recon_file_pattern = cfg.get("RECON_FILE_PATTERN", "{key}_object_pose.npz")
+        recon_paths = {
+            key: os.path.join(recon_subdir, recon_file_pattern.format(key=key))
+            for key in RECON_KEYS
+        }
 
-        logging.info("Loading reconstructor poses: %s", cfg.RECON_PATH)
-        poses_by_key, n_recon_frames = load_offline_tracker_poses(cfg.RECON_PATH, RECON_KEYS)
-
-        # Fill None poses with dummy values so saving is never blocked by missing frames
-        dummy_pos = np.zeros(3)
-        dummy_quat = np.array([1., 0., 0., 0.])  # identity quaternion (wxyz)
+        rmse_reject_percentile = cfg.get("ICP_RMSE_REJECT_PERCENTILE", None)
+        poses_by_key = {}
+        n_recon_frames = 0
         for key in RECON_KEYS:
-            poses_by_key[key] = [
-                (p if p is not None else dummy_pos,
-                 q if q is not None else dummy_quat,
-                 f, {**m, "success": False} if p is None else m)
-                for (p, q, f, m) in poses_by_key[key]
-            ]
+            kpath = recon_paths[key]
+            logging.info("Loading reconstructor poses [%s]: %s", key, kpath)
+            kposes, kn = load_offline_tracker_poses(
+                kpath, [key],
+                camera_to_world=cam_to_robot,
+                rmse_reject_percentile=rmse_reject_percentile,
+            )
+            poses_by_key.update(kposes)
+            n_recon_frames = max(n_recon_frames, kn)
+
 
         # Set up output folder
         out_dir = os.path.join(recording_root_from_traj(cfg.TRAJ_PATH), cfg.OUTPUT_DIR_NAME)
@@ -201,6 +297,7 @@ def main():
         TIMESTAMPS_PATH = os.path.join(recording_root_from_traj(cfg.TRAJ_PATH), cfg.TIMESTAMPS_SUBPATH)
         frame_dt = None
         timestamps = None  # ensure defined even if timestamps not found
+
         if TIMESTAMPS_PATH and os.path.isfile(TIMESTAMPS_PATH):
             logging.info("Loading timestamps: %s", TIMESTAMPS_PATH)
             timestamps = np.load(TIMESTAMPS_PATH)
@@ -217,64 +314,51 @@ def main():
         else:
             logging.error("No timestamps found, file: %s; falling back to 30 Hz.", TIMESTAMPS_PATH)
 
-        if frame_dt is None:
+        if frame_dt is None or cfg.FALLBACK_FPS > -1:
             frame_dt = 1.0 / cfg.FALLBACK_FPS
             logging.info("Frame Δt fallback: %.6f s (%.3f Hz).", frame_dt, cfg.FALLBACK_FPS)
 
-        # ---- rollout -> saving toggle ----
-        if ROLLOUT_POLICY == "ANY_FULL":
-            rollout_ready = any(series_is_fully_valid(poses_by_key[key]) for key in RECON_KEYS)
-        else:
-            if ROLLOUT_POLICY != "ALL_FULL":
-                logging.warning("Unknown ROLLOUT_POLICY=%r; defaulting to ALL_FULL.", ROLLOUT_POLICY)
-            rollout_ready = all(series_is_fully_valid(poses_by_key[key]) for key in RECON_KEYS)
-
-        saving_enabled = bool(rollout_ready)
-        logging.info("Rollout policy=%s | saving_enabled=%s", ROLLOUT_POLICY, saving_enabled)
 
         # ----- frame loop -----
         frame_idx = 0
         save_every = int(cfg.get("SAVE_EVERY", 1))
+        show_viewer = bool(cfg.get("SHOW_VIEWER", False))
 
-        with launch_passive(depth_renderer.model, depth_renderer.data) as viewer:
-            traj_idx = -1
-            gripper_idx = -1
-            recon_idx = -1  # reconstructor index
-            last_log = time.time()
+        ctx = (launch_passive(depth_renderer.model, depth_renderer.data)
+               if show_viewer else contextlib.nullcontext())
+        last_log = time.time()
 
-            while viewer.is_running():
-                traj_idx = (traj_idx + 1) % n_traj_frames
-                if n_gripper_frames > 0: gripper_idx = (gripper_idx + 1) % n_gripper_frames
-                if n_recon_frames > 0:
-                    recon_idx = (recon_idx + 1) % n_recon_frames
+        with ctx as viewer:
+            for traj_idx in range(n_traj_frames):
+                gripper_idx = traj_idx % n_gripper_frames if n_gripper_frames > 0 else -1
+                recon_idx   = traj_idx % n_recon_frames   if n_recon_frames   > 0 else -1
 
                 # --- Decide pose for this frame ---
                 chosen_key, sel_pos, sel_quat, sel_fitness, sel_meta = (None, None, None, None, {})
                 if n_recon_frames > 0:
                     chosen_key, sel_pos, sel_quat, sel_fitness, sel_meta = best_pose_by_fitness(poses_by_key, RECON_KEYS, recon_idx)
 
+                # Skip frames with no valid pose — no rendering needed
+                if sel_pos is None or sel_quat is None:
+                    continue
+
                 pose_source  = chosen_key or ""
                 fitness_val  = float(sel_fitness) if (sel_fitness is not None and np.isfinite(sel_fitness)) else np.nan
                 pose_success = bool(sel_meta.get("success", False))
-
-                # Prepare object pose tuple
-                object_pose = None
-                if saving_enabled and sel_pos is not None and sel_quat is not None:
-                    object_pose = (sel_pos, sel_quat)
 
                 # Get gripper width for this frame
                 gripper_width = float(widths[gripper_idx]) if widths is not None and n_gripper_frames > 0 else None
 
                 # Use the reusable renderer to render the frame
                 render_output = depth_renderer.render_frame(
-                    object_pose=object_pose,
+                    object_pose=(sel_pos, sel_quat),
                     robot_qpos=joint_traj[traj_idx],
                     gripper_width=gripper_width,
                     n_sim_steps=int(cfg.N_SIM_STEPS),
                 )
 
                 # Save images and append manifest entry
-                if saving_enabled and (frame_idx % save_every == 0):
+                if frame_idx % save_every == 0:
                     cam_rgb_paths = {}
                     cam_depth_paths = {}
                     for cam_name in cam_names:
@@ -301,26 +385,24 @@ def main():
                         manifest["rgb_paths"][cam_name].append(cam_rgb_paths.get(cam_name, ""))
                         manifest["depth_paths"][cam_name].append(cam_depth_paths.get(cam_name, ""))
 
-                    frame_idx += 1
+                frame_idx += 1
 
-                viewer.sync()
+                if show_viewer:
+                    viewer.sync()
 
                 now = time.time()
                 if now - last_log > 1.0:
                     last_log = now
                     logging.info(
-                        "frame %d/%d | q=%+.3f | grip=%.1f | pose_from=%s | fitness=%s | success=%s | saving=%s",
+                        "frame %d/%d | q=%+.3f | grip=%.1f | pose_from=%s | fitness=%s | success=%s",
                         frame_idx, n_traj_frames,
                         float(joint_traj[traj_idx, 0]),
                         float(depth_renderer.data.ctrl[depth_renderer.act_id]) if depth_renderer.act_id is not None else float('nan'),
                         pose_source or "None",
                         None if not np.isfinite(fitness_val) else fitness_val,
                         pose_success,
-                        saving_enabled
                     )
-                if traj_idx == n_traj_frames - 1:
-                    logging.info("End of trajectory reached.")
-                    break  # end of while viewer.is_running()
+        logging.info("End of trajectory reached.")
 
         # ---- Write manifest to NPZ ----
         manifest_path = os.path.join(out_dir, "manifest.npz")
