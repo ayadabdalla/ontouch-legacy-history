@@ -106,8 +106,11 @@ OUTPUTS   ({recording_root}/{OUTPUT_DIR_NAME}/)
 
     manifest.npz
         Index of all saved frames; arrays are aligned (same length N):
-            frame_idx    int32   (N,) — sequential counter of saved frames
-            recon_index  int32   (N,) — index into the pose tracker sequence
+            frame_idx    int32   (N,) — sequential counter of saved rendered depth patches (0..N-1)
+            recording_frame_idx  int32   (N,) — recording-frame number used for this depth patch (i.e. traj_idx
+                                        mod n_recon_frames).  DIGIT images and raw sensor recordings are
+                                        indexed by this number, not by frame_idx.  Use this to align
+                                        depth patches with their corresponding DIGIT capture.
             timestamp_s  float64 (N,) — per-frame timestamp in seconds
             pose_source  str     (N,) — which RECON_KEY supplied the chosen pose
             fitness      float32 (N,) — ICP fitness (NaN when unavailable)
@@ -126,7 +129,7 @@ import imageio.v2 as iio
 from depth_patch_renderer_session.depth_patch_utils.math_renderer_utils import maybe_deg2rad
 from depth_patch_renderer_session.depth_patch_utils.robot_renderer_utils import ensure_Tx7
 from depth_patch_renderer_session.depth_patch_utils.gripper_renderer_utils import load_gripper_width_series
-from depth_patch_renderer_session.depth_patch_utils.camera_3d_pose_renderer_utils import best_pose_by_fitness, load_offline_tracker_poses
+from depth_patch_renderer_session.depth_patch_utils.camera_3d_pose_renderer_utils import best_pose_by_rmse, load_offline_tracker_poses
 from depth_patch_renderer_session.depth_patch_utils.file_readers_utils import recording_root_from_traj
 from depth_patch_renderer_session.depth_patch_utils import DepthPatchRenderer
 from omegaconf import OmegaConf
@@ -284,10 +287,11 @@ def main():
         # Initialize manifest buffers (for .npz)
         manifest = {
             "frame_idx": [],
-            "recon_index": [],
+            "recording_frame_idx": [],
             "timestamp_s": [],
             "pose_source": [],
             "fitness": [],
+            "icp_rmse": [],
             "pose_success": [],
             "rgb_paths": {name: [] for name in cam_names},
             "depth_paths": {name: [] for name in cam_names},
@@ -331,12 +335,13 @@ def main():
         with ctx as viewer:
             for traj_idx in range(n_traj_frames):
                 gripper_idx = traj_idx % n_gripper_frames if n_gripper_frames > 0 else -1
-                recon_idx   = traj_idx % n_recon_frames   if n_recon_frames   > 0 else -1
+                recording_frame_idx = traj_idx % n_recon_frames if n_recon_frames > 0 else -1
 
                 # --- Decide pose for this frame ---
                 chosen_key, sel_pos, sel_quat, sel_fitness, sel_meta = (None, None, None, None, {})
                 if n_recon_frames > 0:
-                    chosen_key, sel_pos, sel_quat, sel_fitness, sel_meta = best_pose_by_fitness(poses_by_key, RECON_KEYS, recon_idx)
+                    min_fitness = float(cfg.get("MIN_ICP_FITNESS", 0.0))
+                    chosen_key, sel_pos, sel_quat, sel_fitness, sel_meta = best_pose_by_rmse(poses_by_key, RECON_KEYS, recording_frame_idx, min_fitness=min_fitness)
 
                 # Skip frames with no valid pose — no rendering needed
                 if sel_pos is None or sel_quat is None:
@@ -370,16 +375,17 @@ def main():
                         cam_depth_paths[cam_name] = depth_path
 
                     # Timestamp: prefer sensor ts if available, else synthetic from frame_dt
-                    if timestamps is not None and n_recon_frames > 0 and 0 <= recon_idx < len(timestamps):
-                        timestamp = float(timestamps[recon_idx])
+                    if timestamps is not None and n_recon_frames > 0 and 0 <= recording_frame_idx < len(timestamps):
+                        timestamp = float(timestamps[recording_frame_idx])
                     else:
                         timestamp = float(traj_idx) * frame_dt
 
                     manifest["frame_idx"].append(frame_idx)
-                    manifest["recon_index"].append(recon_idx if n_recon_frames > 0 else -1)
+                    manifest["recording_frame_idx"].append(recording_frame_idx if n_recon_frames > 0 else -1)
                     manifest["timestamp_s"].append(timestamp)
                     manifest["pose_source"].append(pose_source)
                     manifest["fitness"].append(fitness_val)
+                    manifest["icp_rmse"].append(float(sel_meta.get("rmse", float("nan"))))
                     manifest["pose_success"].append(pose_success)
                     for cam_name in cam_names:
                         manifest["rgb_paths"][cam_name].append(cam_rgb_paths.get(cam_name, ""))
@@ -393,13 +399,15 @@ def main():
                 now = time.time()
                 if now - last_log > 1.0:
                     last_log = now
+                    rmse_val = sel_meta.get("rmse", float("nan"))
                     logging.info(
-                        "frame %d/%d | q=%+.3f | grip=%.1f | pose_from=%s | fitness=%s | success=%s",
+                        "frame %d/%d | q=%+.3f | grip=%.1f | pose_from=%s | fitness=%s | rmse=%s | success=%s",
                         frame_idx, n_traj_frames,
                         float(joint_traj[traj_idx, 0]),
                         float(depth_renderer.data.ctrl[depth_renderer.act_id]) if depth_renderer.act_id is not None else float('nan'),
                         pose_source or "None",
                         None if not np.isfinite(fitness_val) else fitness_val,
+                        None if not np.isfinite(rmse_val) else rmse_val,
                         pose_success,
                     )
         logging.info("End of trajectory reached.")
@@ -409,10 +417,11 @@ def main():
 
         manifest_arrays = {
             "frame_idx": np.array(manifest["frame_idx"], dtype=np.int32),
-            "recon_index": np.array(manifest["recon_index"], dtype=np.int32),
+            "recording_frame_idx": np.array(manifest["recording_frame_idx"], dtype=np.int32),
             "timestamp_s": np.array(manifest["timestamp_s"], dtype=np.float64),
             "pose_source": np.array(manifest["pose_source"]),
             "fitness": np.array(manifest["fitness"], dtype=np.float32),
+            "icp_rmse": np.array(manifest["icp_rmse"], dtype=np.float32),
             "pose_success": np.array(manifest["pose_success"], dtype=bool),
         }
         # Add camera string arrays as object dtype

@@ -218,7 +218,7 @@ def main():
         # Initialize manifest buffers (for .npz)
         manifest = {
             "frame_idx": [],
-            "recon_index": [],
+            "recording_frame_idx": [],
             "timestamp_s": [],
             "pose_source": [],
             "fitness": [],
@@ -384,7 +384,7 @@ def main():
                             timestamp = float(now - start)
 
                         manifest["frame_idx"].append(frame_idx)
-                        manifest["recon_index"].append(it if Tr > 0 else -1)
+                        manifest["recording_frame_idx"].append(it if Tr > 0 else -1)
                         manifest["timestamp_s"].append(timestamp)
                         manifest["pose_source"].append(pose_source)
                         manifest["fitness"].append(fitness_val)
@@ -423,7 +423,7 @@ def main():
 
         np_manifest = {
             "frame_idx": np.array(manifest["frame_idx"], dtype=np.int32),
-            "recon_index": np.array(manifest["recon_index"], dtype=np.int32),
+            "recording_frame_idx": np.array(manifest["recording_frame_idx"], dtype=np.int32),
             "timestamp_s": np.array(manifest["timestamp_s"], dtype=np.float64),
             "pose_source": np.array(manifest["pose_source"]),
             "fitness": np.array(manifest["fitness"], dtype=np.float32),

@@ -1,7 +1,5 @@
 from __future__ import annotations
 from omegaconf import OmegaConf
-import random
-from pathlib import Path
 
 import numpy as np
 import torch
@@ -21,7 +19,7 @@ def tensor_to_bgr_depth(x: torch.Tensor) -> np.ndarray:
     x = x.detach().cpu()
     if x.ndim != 3:
         raise ValueError(f"Expected [C,H,W], got {tuple(x.shape)}")
-    C, H, W = x.shape
+    C = x.shape[0]
     if C == 1:
         img8 = (x.squeeze(0).clamp(0, 1) * 255).round().to(torch.uint8).numpy()
         bgr = cv2.applyColorMap(img8, cv2.COLORMAP_TURBO)
@@ -42,6 +40,17 @@ def tensor_to_bgr_rgb(x: torch.Tensor) -> np.ndarray:
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
 
 
+def tensor_to_gray_bgr(x: torch.Tensor) -> np.ndarray:
+    """
+    Convert RGB tensor [3,H,W] in [0,1] to grayscale BGR uint8 for display.
+    """
+    x = x.detach().cpu().clamp(0, 1)
+    weights = torch.tensor([0.299, 0.587, 0.114], dtype=x.dtype)
+    gray = (x * weights[:, None, None]).sum(dim=0)
+    gray8 = (gray * 255).round().to(torch.uint8).numpy()
+    return cv2.cvtColor(gray8, cv2.COLOR_GRAY2BGR)
+
+
 def put_label(img: np.ndarray, text: str) -> np.ndarray:
     """
     Place the label *below* the image (not overlayed).
@@ -55,11 +64,11 @@ def put_label(img: np.ndarray, text: str) -> np.ndarray:
 
     # Calculate text height dynamically based on the number of lines
     lines = text.split("\n")
-    (tw, th), _ = cv2.getTextSize("A", font, scale, thickness)  # Get height of one line
+    (_, th), _ = cv2.getTextSize("A", font, scale, thickness)  # Get height of one line
     text_height = len(lines) * (th + pad_v) + pad_v  # Total height for all lines
 
     # Create white (or black) background for text band
-    H, W = img.shape[:2]
+    _, W = img.shape[:2]
     band = np.full((text_height, W, 3), 255, dtype=np.uint8)  # white band
 
     # Render each line of text
@@ -85,8 +94,27 @@ def preprocess_display_data(ds: DepthToTouchDataset, sample_index: int):
     y_bg = meta.get("background")
 
     # 2) difference, 3) raw signal, 4) reference BG
-    y_sub = ds.subtract_background_rgb(y, y_bg)
-    diff_bgr   = tensor_to_bgr_rgb(y_sub)                 # 2nd
+    # signed diff: no abs — map [-1,+1] -> [0,255] with 0-change = 127
+    if y_bg is not None:
+        _y_bg = y_bg
+        if y.shape[-2:] != _y_bg.shape[-2:]:
+            _y_bg = torch.from_numpy(
+                cv2.resize(_y_bg.permute(1, 2, 0).numpy(), (y.shape[2], y.shape[1]),
+                           interpolation=cv2.INTER_LINEAR)
+            ).permute(2, 0, 1)
+        signed = y - _y_bg.to(y.device, dtype=y.dtype)   # signed diff [3,H,W]
+    else:
+        signed = y
+    weights = torch.tensor([0.299, 0.587, 0.114], dtype=signed.dtype)
+    gray_signed = (signed * weights[:, None, None]).sum(dim=0)  # [H,W], range ~[-1,+1]
+    gray8 = ((gray_signed * 0.5 + 0.5).clamp(0, 1) * 255).round().to(torch.uint8).numpy()
+    clahe = cv2.createCLAHE(clipLimit=24.0, tileGridSize=(4, 4))
+    gray8 = clahe.apply(gray8)
+    # gamma < 1 brightens midtones; stretch to full range first
+    gray8 = cv2.normalize(gray8, None, 0, 255, cv2.NORM_MINMAX)
+    lut = (np.power(np.arange(256) / 255.0, 0.5) * 255).astype(np.uint8)
+    gray8 = lut[gray8]
+    diff_bgr = cv2.cvtColor(gray8, cv2.COLOR_GRAY2BGR)    # 2nd (signed grayscale, bg=127)
     signal_bgr = tensor_to_bgr_rgb(y)                     # 3rd
     bg_bgr     = tensor_to_bgr_rgb(y_bg) if y_bg is not None else np.zeros_like(signal_bgr)  # 4th
 
@@ -143,6 +171,7 @@ def main():
         side=args.side,
         require_both_contact=args.require_both_contact,
         subtract_background=args.subtract_background,
+        bg_frame=args.bg_frame,
         rotate_180=True,
         use_colormap=args.use_colormap,
         resize_to=tuple(args.resize),

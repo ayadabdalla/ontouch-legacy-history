@@ -236,14 +236,13 @@ def load_offline_tracker_poses(npz_path, recon_keys, camera_to_world=None,
     # Compute per-trajectory RMSE threshold from the sparse (tracked) frames only
     rmse_threshold = None
     if rmse_reject_percentile is not None and rmse_arr is not None:
-        valid_rmse = rmse_arr[np.isfinite(rmse_arr)]
+        valid_rmse = rmse_arr[np.isfinite(rmse_arr) & (rmse_arr > 0.0)]
         if len(valid_rmse) > 0:
             rmse_threshold = float(np.percentile(valid_rmse, rmse_reject_percentile))
             logging.info(
-                "RMSE reject threshold (p%d): %.6f  (n=%d tracked frames)",
+                "RMSE reject threshold (p%d): %f  (n=%d tracked frames)",
                 rmse_reject_percentile, rmse_threshold, len(valid_rmse),
             )
-
     # Priority:
     #   1. T_robot_from_cad  — already in robot/world frame; use as-is.
     #   2. camera_to_world @ T_camera_from_cad — apply calibration when provided.
@@ -261,13 +260,17 @@ def load_offline_tracker_poses(npz_path, recon_keys, camera_to_world=None,
     n_rejected = 0
     for i, fidx in enumerate(frame_idx):
         rmse_val = float(rmse_arr[i]) if rmse_arr is not None else float("nan")
+        fit_val = float(fitness_arr[i])
+        # Skip degenerate ICP results: zero fitness means no inlier correspondences.
+        if fit_val <= 0.0:
+            n_rejected += 1
+            continue
         if rmse_threshold is not None and np.isfinite(rmse_val) and rmse_val > rmse_threshold:
             n_rejected += 1
             continue
-        pose_map[int(fidx)] = (T_world[i], float(fitness_arr[i]), rmse_val)
+        pose_map[int(fidx)] = (T_world[i], fit_val, rmse_val)
     if n_rejected:
         logging.info("RMSE filter rejected %d / %d tracked frames.", n_rejected, len(frame_idx))
-
     if not pose_map:
         logging.warning("No valid poses found in %s", npz_path)
         return poses_by_key, 0
@@ -300,18 +303,35 @@ def load_offline_tracker_poses(npz_path, recon_keys, camera_to_world=None,
 def series_is_fully_valid(series):
     return all(p is not None and q is not None for (p, q, _, _) in series)
 
-def best_pose_by_fitness(poses_by_key, keys, t):
-    best = (None, None, None, float("nan"), {})  # key, p, q, f, meta
-    best_fit = -np.inf
+def best_pose_by_rmse(poses_by_key, keys, t, min_fitness=0.0):
+    """Return the candidate with the lowest RMSE among those with fitness >= min_fitness.
+
+    Selection logic:
+      1. Collect all keys that have a valid pose (p, q not None) at time t.
+      2. Keep only candidates whose fitness >= min_fitness.
+      3. Among the surviving candidates pick the one with the lowest RMSE.
+         Ties on RMSE are broken by highest fitness.
+      4. If no candidate passes the fitness gate, return a null result.
+    """
+    candidates = []
     for k in keys:
         seq = poses_by_key.get(k, [])
-        if not seq or t >= len(seq): continue
+        if not seq or t >= len(seq):
+            continue
         p, q, f, meta = seq[t]
-        if p is None or q is None: continue
-        score = f if np.isfinite(f) else -np.inf
-        # tie-breaker: prefer success=True on equal fitness
-        succ = bool(meta.get("success", False))
-        if score > best_fit or (score == best_fit and succ and not bool(best[4].get("success", False))):
-            best = (k, p, q, f, meta)
-            best_fit = score
-    return best
+        if p is None or q is None:
+            continue
+        fitness = f if np.isfinite(f) else -np.inf
+        if fitness < min_fitness:
+            continue
+        rmse = float(meta.get("rmse", float("inf")))
+        if not np.isfinite(rmse):
+            rmse = float("inf")
+        candidates.append((rmse, -fitness, k, p, q, f, meta))  # -fitness for tie-break ascending sort
+
+    if not candidates:
+        return (None, None, None, float("nan"), {})
+
+    candidates.sort(key=lambda x: (x[0], x[1]))  # ascending RMSE, then ascending -fitness
+    _, _, k, p, q, f, meta = candidates[0]
+    return (k, p, q, f, meta)

@@ -81,7 +81,6 @@ for recording in RECORDING_DIRS:
 
     depth_all = np.load(DEPTH_PATH, allow_pickle=True)
     rgb_files = sorted(f for f in os.listdir(RGB_DIR) if f.endswith((".png", ".jpg", ".jpeg")))
-
     for idx, fname in enumerate(rgb_files):
         if scfg.single_frame is not None and idx != scfg.single_frame:
             continue
@@ -93,9 +92,13 @@ for recording in RECORDING_DIRS:
         rgb_bgr = cv2.imread(os.path.join(RGB_DIR, fname))
         if rgb_bgr is None:
             continue
-        rgb = cv2.cvtColor(rgb_bgr, cv2.COLOR_BGR2RGB)
+        if cam == "orbbec":
+            rgb = cv2.cvtColor(rgb_bgr, cv2.COLOR_BGR2RGB)
+        else:
+            rgb = rgb_bgr  # rs_D405 frames were saved with BGR channels in the RGB slots (cv2.imwrite on raw BGR),
+                           # so imread's BGR interpretation cancels the original swap → result is correct RGB
 
-        mask_path = os.path.join(MASK_DIR, f"frame_{idx:06d}_{cam}_mask.png")
+        mask_path = os.path.join(MASK_DIR, f"{idx:05d}_mask.png")
         if not os.path.exists(mask_path):
             continue
         mask = cv2.imread(mask_path, cv2.IMREAD_GRAYSCALE)

@@ -120,7 +120,7 @@ class DepthToTouchDataset(Dataset):
         x: Tensor [C,H,W], depth normalized per-frame. If use_colormap=False -> C=1; else C=3 (Turbo RGB).
         y: Tensor [3,H,W], RGB Digit image (float in [0,1]).
         meta: dict with { 'side': 'left'|'right', 'frame_idx': int, 'lo': float, 'hi': float, 
-                         'depth_path': str, 'digit_path': str, 'recon_index': int, 'fitness': float }
+                         'depth_path': str, 'digit_path': str, 'recording_frame_idx': int, 'fitness': float }
 
     By default, it yields samples for BOTH sides but only at frames where BOTH sides are in contact (intersection).
     Set side='left' or 'right' to restrict; set require_both_contact=False to allow per-side contact filtering.
@@ -137,6 +137,7 @@ class DepthToTouchDataset(Dataset):
         side: Literal["left", "right", "both"] = "both",
         require_both_contact: bool = True,
         subtract_background: bool = True,
+        bg_frame: int = 3,
         rotate_180: bool = True,
         use_colormap: bool = False,
         resize_to: Optional[Tuple[int, int]] = None,
@@ -160,6 +161,7 @@ class DepthToTouchDataset(Dataset):
         self.use_colormap = bool(use_colormap)
         self.resize_to = resize_to
         self.subtract_background = subtract_background
+        self.bg_frame = int(bg_frame)
 
         # Default transforms
         self.input_transform = input_transform or T.ToTensor()
@@ -198,15 +200,22 @@ class DepthToTouchDataset(Dataset):
             digit2_paths = sorted(glob(os.path.join(digit2_dir, "*")))
             digit1_paths = sorted(glob(os.path.join(digit1_dir, "*")))
 
-            # Defensive alignment
-            n_left  = _safe_min_len(len(left_depth_paths),  len(digit2_paths))
-            n_right = _safe_min_len(len(right_depth_paths), len(digit1_paths))
-            left_depth_paths  = left_depth_paths[:n_left]
-            digit2_paths      = digit2_paths[:n_left]
-            right_depth_paths = right_depth_paths[:n_right]
-            digit1_paths      = digit1_paths[:n_right]
+            # Index spaces are different:
+            #   frame_idx   (0..M-1) — sequential counter of *saved* rendered depth patches.
+            #               Some robot-trajectory frames are skipped (no valid ICP pose),
+            #               so M ≤ total trajectory frames.
+            #   recording_frame_idx — for each saved depth patch i, manifest['recording_frame_idx'][i] gives
+            #               the original recording-frame number that was used for rendering.
+            #               DIGIT images are stored by recording-frame number, so
+            #               digit_paths[recording_frame_idx[i]] is the DIGIT frame captured at the
+            #               same moment as depth patch i.  Using digit_paths[i] would select
+            #               a wrong (misaligned) DIGIT frame whenever any frames were skipped.
+            n_left   = len(left_depth_paths)
+            n_right  = len(right_depth_paths)
+            n_digit2 = len(digit2_paths)
+            n_digit1 = len(digit1_paths)
 
-            # Compute contact indices
+            # Compute contact indices (depth patches only)
             L_idx = _contact_indices(left_depth_paths,  self.contact_max_m, self.far_clip_m)
             R_idx = _contact_indices(right_depth_paths, self.contact_max_m, self.far_clip_m)
             if self.require_both_contact:
@@ -215,12 +224,15 @@ class DepthToTouchDataset(Dataset):
                 valid_frame_idxs = sorted(set(L_idx) | set(R_idx))
 
             if j == 0:
-                left_offset  = 0
-                right_offset = 0
+                left_offset   = 0
+                right_offset  = 0
+                digit2_offset = 0
+                digit1_offset = 0
             else:
-                # Offset indices for concatenation
-                left_offset  = len(self.left_depth_paths_all)
-                right_offset = len(self.right_depth_paths_all)
+                left_offset   = len(self.left_depth_paths_all)
+                right_offset  = len(self.right_depth_paths_all)
+                digit2_offset = len(self.digit2_paths_all)
+                digit1_offset = len(self.digit1_paths_all)
 
             # Append paths
             self.left_depth_paths_all.extend(left_depth_paths)
@@ -228,16 +240,21 @@ class DepthToTouchDataset(Dataset):
             self.digit2_paths_all.extend(digit2_paths)
             self.digit1_paths_all.extend(digit1_paths)
 
-            # Build sample list with global indexing
+            # Build sample list.  Each sample stores digit_global_idx = digit_offset + recording_frame_idx[i]
+            # so __getitem__ can look up the DIGIT image by recording-frame number rather than
+            # by the depth-patch sequential position i.
             for i in valid_frame_idxs:
-                if self.side in ("left", "both") and i < n_left and (
+                recording_frame_idx = int(manifest['recording_frame_idx'][i]) if (
+                    manifest is not None and 'recording_frame_idx' in manifest and i < len(manifest['recording_frame_idx'])
+                ) else i
+                if self.side in ("left", "both") and i < n_left and recording_frame_idx < n_digit2 and (
                     not self.require_both_contact and i in L_idx or self.require_both_contact
                 ):
-                    self.samples.append(("left", left_offset + i,i,base_path,manifest))
-                if self.side in ("right", "both") and i < n_right and (
+                    self.samples.append(("left", left_offset + i, i, base_path, manifest, digit2_offset + recording_frame_idx))
+                if self.side in ("right", "both") and i < n_right and recording_frame_idx < n_digit1 and (
                     not self.require_both_contact and i in R_idx or self.require_both_contact
                 ):
-                    self.samples.append(("right", right_offset + i,i,base_path,manifest))
+                    self.samples.append(("right", right_offset + i, i, base_path, manifest, digit1_offset + recording_frame_idx))
             
             self.iteration_sizes[base_path] = {
                 "left": len([s for s in self.samples if s[0] == "left" and s[1] >= left_offset and s[1] < left_offset + n_left]),
@@ -311,14 +328,14 @@ class DepthToTouchDataset(Dataset):
         return len(self.samples)
 
     def __getitem__(self, idx: int):
-        side, i, index_in_set,set_path,manifest = self.samples[idx]
+        side, i, index_in_set, set_path, manifest, digit_global_idx = self.samples[idx]
 
         if side == "left":
             depth_path = self.left_depth_paths_all[i]
-            digit_path = self.digit2_paths_all[i]  # LEFT = digit2
+            digit_path = self.digit2_paths_all[digit_global_idx]  # digit2 = LEFT; global idx = recording_frame_idx into full recording
         else:
             depth_path = self.right_depth_paths_all[i]
-            digit_path = self.digit1_paths_all[i]  # RIGHT = digit1
+            digit_path = self.digit1_paths_all[digit_global_idx]  # digit1 = RIGHT; global idx = recording_frame_idx into full recording
 
         # --- Load and normalize depth (H,W) -> (C,H,W) tensor ---
         d_m = read_depth_png(depth_path, far_clip_m=self.far_clip_m)
@@ -350,14 +367,14 @@ class DepthToTouchDataset(Dataset):
         # --- To tensors ---
         x = self.input_transform(depth_img)   # [1 or 3, H, W], float in [0,1]
         y = self.target_transform(digit_img)  # [3, H, W], float in [0,1]
-        y_bg = self.get_original_nth_bg_by_side(nth=3, base_path=set_path).get((side,), None)
+        y_bg = self.get_original_nth_bg_by_side(nth=self.bg_frame, base_path=set_path).get((side,), None)
         if self.subtract_background:
             y = self.subtract_background_rgb(y, y_bg)  # bg-subtracted
 
         # --- Build metadata dict ---
         meta: Dict[str, object] = dict(
             side=side,
-            frame_idx=i,
+            frame_idx=index_in_set,  # depth-patch position (0..M-1); overridden below with recording_frame_idx (recording frame) if available
             lo=lo,
             hi=hi,
             depth_path=depth_path,
@@ -374,12 +391,16 @@ class DepthToTouchDataset(Dataset):
                 meta['background'] = y_bg
                 meta['set_path'] = set_path
                 meta['set_index']  = set_index
-                if 'recon_index' in manifest.keys() and index_in_set < len(manifest['recon_index']):
-                    meta['recon_index'] = int(manifest['recon_index'][index_in_set])
+                if 'recording_frame_idx' in manifest.keys() and index_in_set < len(manifest['recording_frame_idx']):
+                    meta['recording_frame_idx'] = int(manifest['recording_frame_idx'][index_in_set])
+                    meta['frame_idx'] = meta['recording_frame_idx']  # override with recording-frame number so frame_idx always refers to the same timeline as the DIGIT images
                 
                 if 'fitness' in manifest.keys() and index_in_set < len(manifest['fitness']):
                     meta['fitness'] = float(manifest['fitness'][index_in_set])
-                
+
+                if 'icp_rmse' in manifest.keys() and index_in_set < len(manifest['icp_rmse']):
+                    meta['icp_rmse'] = float(manifest['icp_rmse'][index_in_set])
+
                 if 'pose_source' in manifest.keys() and index_in_set < len(manifest['pose_source']):
                     meta['pose_source'] = str(manifest['pose_source'][index_in_set])
             except (IndexError, KeyError, ValueError) as e:

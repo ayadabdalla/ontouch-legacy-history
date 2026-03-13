@@ -60,6 +60,6 @@ if __name__ == "__main__":
     if len(sys.argv) > 1:
         obj_file = sys.argv[1]
     else:
-        obj_file = "/mnt/dataset_drive/ayad/data/recordings/sam3d_test/strawberry_trial_two_mesh.obj"
+        obj_file = "/mnt/air_lab_drive/ayad/ontouch_data/fruits/orange/orange_0/extracted_recording_1772020222/sam3d_mesh/mesh.obj"
     
     measure_obj(obj_file)
