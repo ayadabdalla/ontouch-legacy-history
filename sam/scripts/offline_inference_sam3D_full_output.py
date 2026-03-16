@@ -19,6 +19,7 @@ Outputs (written to {extracted_recording_dir}/sam3D_output_{cam}/per_frame/):
                              output dict plus a derived "pose_matrix" (float32, 4x4) assembled
                              from the "translation" (3,) and "rotation" (4,) quaternion fields.
 """
+import json
 import os
 import cv2
 import numpy as np
@@ -33,8 +34,7 @@ cfg = OmegaConf.load(scfg.camera_cfg)
 
 sam3d = Inference(scfg.pipeline_cfg, compile=False)
 
-cam_opts = ", ".join(f"{i}: {c}" for i, c in enumerate(scfg.cameras))
-cam = scfg.cameras[int(input(f"Camera ({cam_opts}): "))]
+cam = "rs_D405"
 
 intr = cfg.CAMERA_INTRINSICS[cam]
 fx, fy, cx, cy = intr.fx, intr.fy, intr.cx, intr.cy
@@ -42,13 +42,31 @@ DEPTH_SCALE = scfg.depth_scale[cam]
 
 print("SAM3D Initialized")
 
-RECORDING_DIRS = sorted(d for d in os.listdir(scfg.root_dir) if d.startswith(scfg.dir_prefix))
-print("\nAvailable recordings:")
-for i, s in enumerate(RECORDING_DIRS):
-    print(f"  [{i}] {s}")
+DATA_ROOT = "/mnt/air_lab_drive/ayad/ontouch_data"
+SKIP_CATEGORIES = {"berry"}
 
-start = input("\nEnter starting index (press Enter for 0): ").strip()
-RECORDING_DIRS = RECORDING_DIRS[int(start) if start else 0:]
+
+def _find_extracted_dirs(root):
+    for dirpath, dirnames, _ in os.walk(root):
+        for d in sorted(dirnames):
+            if d.startswith("extracted_"):
+                yield os.path.join(dirpath, d)
+
+
+# Build list of (BASE_DIR, recording_label, best_frame_idx)
+RECORDING_DIRS = []
+for base_dir in _find_extracted_dirs(DATA_ROOT):
+    parts = base_dir.split(os.sep)
+    if any(p in SKIP_CATEGORIES for p in parts):
+        continue
+    best_json = os.path.join(base_dir, "best_frame_per_camera", "best_frames.json")
+    if not os.path.exists(best_json):
+        continue
+    with open(best_json) as _f:
+        _best = json.load(_f)
+    if cam not in _best:
+        continue
+    RECORDING_DIRS.append((base_dir, os.path.basename(base_dir), _best[cam]["frame_idx"]))
 
 
 def quat_trans_to_matrix_scipy(q, t):

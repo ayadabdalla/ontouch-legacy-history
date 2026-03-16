@@ -281,7 +281,12 @@ def load_offline_tracker_poses(npz_path, recon_keys, camera_to_world=None,
         if t in pose_map:
             T, fit, rmse_val = pose_map[t]
             pos = T[:3, 3]
-            q = rmat_to_quat_wxyz(T[:3, :3])
+            # T[:3,:3] = R_icp @ pca_scale_matrix (scale baked in by ICP).
+            # Extract pure rotation via polar decomposition so the quaternion is
+            # consistent with a pre-scaled mesh used in the renderer.
+            U, _, Vt = np.linalg.svd(T[:3, :3])
+            R_pure = U @ Vt
+            q = rmat_to_quat_wxyz(R_pure)
             meta = {"success": True, "fitness": fit, "rmse": rmse_val}
         else:
             pos = None

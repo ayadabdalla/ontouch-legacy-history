@@ -259,9 +259,18 @@ digit2_folder = str(Path(base) / "digit2_frames")  # LEFT
 rgb_left  = load_rgb(cam_folder, "cam_left")
 rgb_right = load_rgb(cam_folder, "cam_right")
 
-# Digit frames (sorted)
-digit2_frames_images = [Image.open(p) for p in sorted(glob(os.path.join(digit2_folder, "*")))]  # LEFT
-digit1_frames_images = [Image.open(p) for p in sorted(glob(os.path.join(digit1_folder, "*")))]  # RIGHT
+# Use manifest recording_frame_idx to pick the correct digit frames
+manifest = np.load(str(Path(cam_folder) / "manifest.npz"), allow_pickle=True)
+recording_frame_idx = manifest["recording_frame_idx"]  # e.g. [28, 29, 31, ...]
+
+def load_digit_frames_by_idx(folder: str, indices: np.ndarray):
+    """Load digit frames at specific recording frame indices (zero-padded filenames)."""
+    all_files = sorted(glob(os.path.join(folder, "*.png")),
+                       key=lambda p: os.path.basename(p))
+    return [Image.open(all_files[i]) for i in indices]
+
+digit2_frames_images = load_digit_frames_by_idx(digit2_folder, recording_frame_idx)  # LEFT
+digit1_frames_images = load_digit_frames_by_idx(digit1_folder, recording_frame_idx)  # RIGHT
 
 # Depth (PNG) — mask far-clip backgrounds to NaN
 FAR_CLIP_M = 10.0  # tweak if your scene can have >10 m valid depths
@@ -280,6 +289,8 @@ summarize_side("RIGHT", cam_folder, "cam_right", far_clip_m=FAR_CLIP_M)
 L_idx = contact_indices(left_depths,  contact_max_m=cfg.contact_max_m)
 R_idx = contact_indices(right_depths, contact_max_m=cfg.contact_max_m)
 both_idx = sorted(set(L_idx) & set(R_idx))
+
+
 print(f"\nContact frames (BOTH sensors): {len(both_idx)}  |  L={len(L_idx)}  R={len(R_idx)}  Intersect={len(both_idx)}")
 
 # Visualize only frames where BOTH sides are in contact

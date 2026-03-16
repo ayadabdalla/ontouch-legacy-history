@@ -121,6 +121,7 @@ OUTPUTS   ({recording_root}/{OUTPUT_DIR_NAME}/)
 import contextlib
 import glob as glob_module
 import os
+import tempfile
 import time
 import logging
 import numpy as np
@@ -135,6 +136,29 @@ from depth_patch_renderer_session.depth_patch_utils import DepthPatchRenderer
 from omegaconf import OmegaConf
 
 logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(message)s')
+
+
+def _make_scaled_mesh_obj(src_mesh_path: str, pca_scale_matrix: np.ndarray,
+                          mesh_scale: float, out_path: str) -> str:
+    """Write a pre-scaled, centred OBJ that matches what the ICP tracker used.
+
+    Applies ``mesh_scale`` (uniform) then ``pca_scale_matrix`` (3×3) to the
+    source mesh vertices — identical to what offline_icp_pose_tracking does
+    on-the-fly — and writes the result to ``out_path``.
+    """
+    import open3d as o3d
+    mesh_o3d = o3d.io.read_triangle_mesh(src_mesh_path)
+    mesh_o3d.scale(mesh_scale, center=[0, 0, 0])
+    vertices = np.asarray(mesh_o3d.vertices)
+    centroid = vertices.mean(axis=0)
+    vertices = (vertices - centroid) @ pca_scale_matrix.T
+    mesh_o3d.vertices = o3d.utility.Vector3dVector(vertices)
+    mesh_o3d.compute_vertex_normals()
+    o3d.io.write_triangle_mesh(out_path, mesh_o3d)
+    logging.info("Wrote pre-scaled mesh OBJ: %s  (mesh_scale=%.4g)", out_path, mesh_scale)
+    return out_path
+
+
 # ------------------ config ------------------
 CFG_PATH = "config/gen_touched_depth_patch_real_to_sim.yaml"
 cfg = OmegaConf.load(CFG_PATH)
@@ -213,23 +237,61 @@ def main():
         cfg.TRAJ_PATH = os.path.join(recording_dir, cfg.TRAJ_SUBPATH)
 
         # ------------------------------------------------------------------
-        # Discover per-recording mesh and optional scale file.
+        # Discover per-recording source mesh.
+        # Prefer mesh.obj (the vertex-colored mesh matching the ICP PLY),
+        # fall back to any .obj that is not a *_old* variant.
         # ------------------------------------------------------------------
         mesh_dir = os.path.join(recording_dir, cfg.MESH_DIR_SUBPATH)
-        obj_files = sorted(glob_module.glob(os.path.join(mesh_dir, "*.obj")))
-        if not obj_files:
-            logging.warning("No .obj mesh found under %s; skipping recording.", mesh_dir)
-            continue
-        mesh_path = obj_files[0]
-        if len(obj_files) > 1:
-            logging.warning("Multiple .obj files found; using: %s", mesh_path)
+        preferred_obj = os.path.join(mesh_dir, "mesh.obj")
+        if os.path.isfile(preferred_obj):
+            src_mesh_path = preferred_obj
+        else:
+            obj_files = [f for f in sorted(glob_module.glob(os.path.join(mesh_dir, "*.obj")))
+                         if "_old" not in os.path.basename(f)]
+            if not obj_files:
+                obj_files = sorted(glob_module.glob(os.path.join(mesh_dir, "*.obj")))
+            if not obj_files:
+                logging.warning("No .obj mesh found under %s; skipping recording.", mesh_dir)
+                continue
+            src_mesh_path = obj_files[0]
+            if len(obj_files) > 1:
+                logging.warning("Multiple .obj files found; using: %s", src_mesh_path)
 
-        scale_path = None
-        scale_subpath = cfg.get("SCALE_RELATIVE_SUBPATH", None)
-        if scale_subpath:
-            candidate = os.path.join(recording_dir, scale_subpath)
-            if os.path.isfile(candidate):
-                scale_path = candidate
+        # ------------------------------------------------------------------
+        # Load pca_scale_matrix and mesh_scale_scalar from the ICP NPZ so the
+        # renderer uses the same effective mesh shape as the pose tracker.
+        # ------------------------------------------------------------------
+        RECON_KEYS = list(getattr(cfg, "RECON_KEYS", ["orbbec"]))
+        recon_subdir = os.path.join(recording_dir, cfg.RECON_SUBPATH)
+        recon_file_pattern = cfg.get("RECON_FILE_PATTERN", "{key}_object_pose.npz")
+
+        pca_scale_matrix = np.eye(3)
+        mesh_scale_scalar = 1.0
+        for key in RECON_KEYS:
+            npz_candidate = os.path.join(recon_subdir, recon_file_pattern.format(key=key))
+            if os.path.isfile(npz_candidate):
+                _d = np.load(npz_candidate, allow_pickle=True)
+                if "pca_scale_matrix" in _d:
+                    pca_scale_matrix = np.asarray(_d["pca_scale_matrix"])
+                if "mesh_scale_scalar" in _d:
+                    mesh_scale_scalar = float(_d["mesh_scale_scalar"])
+                logging.info(
+                    "Loaded pca_scale_matrix (det=%.4f) and mesh_scale=%.4g from %s\npca_scale_matrix:\n%s",
+                    np.linalg.det(pca_scale_matrix), mesh_scale_scalar, npz_candidate,
+                    np.array2string(pca_scale_matrix, precision=4, suppress_small=True),
+                )
+                break
+        else:
+            logging.warning("No ICP NPZ found in %s; using identity scale.", recon_subdir)
+
+        # Write a temp OBJ with the combined scale applied (same transform ICP uses).
+        tmp_mesh = tempfile.NamedTemporaryFile(
+            mode='wb', dir=mesh_dir, suffix='_scaled.obj', delete=False
+        )
+        tmp_mesh.close()
+        scaled_mesh_path = _make_scaled_mesh_obj(
+            src_mesh_path, pca_scale_matrix, mesh_scale_scalar, tmp_mesh.name
+        )
 
         # Initialize reusable depth patch renderer (per recording, as mesh differs)
         depth_renderer = DepthPatchRenderer(
@@ -239,8 +301,8 @@ def main():
             gripper_min_width_m=cfg.GRIPPER_MIN_WIDTH_M,
             gripper_max_width_m=cfg.GRIPPER_MAX_WIDTH_M,
             gripper_default_cmd=cfg.GRIPPER_DEFAULT_CMD,
-            object_mesh_path=mesh_path,
-            object_scale_path=scale_path,
+            object_mesh_path=scaled_mesh_path,
+            object_scale_path=None,
             object_body_name=cfg.OBJECT_BODY_NAME,
         )
 
@@ -254,9 +316,6 @@ def main():
         n_gripper_frames = len(widths) if widths is not None else 0
 
         # Load reconstructor poses — one NPZ file per camera key
-        RECON_KEYS = list(getattr(cfg, "RECON_KEYS", ["orbbec"]))
-        recon_subdir = os.path.join(recording_dir, cfg.RECON_SUBPATH)
-        recon_file_pattern = cfg.get("RECON_FILE_PATTERN", "{key}_object_pose.npz")
         recon_paths = {
             key: os.path.join(recon_subdir, recon_file_pattern.format(key=key))
             for key in RECON_KEYS
@@ -433,8 +492,12 @@ def main():
         np.savez_compressed(manifest_path, **manifest_arrays)
         logging.info("Saved manifest: %s (frames=%d)", manifest_path, len(manifest["frame_idx"]))
 
-        # Clean up renderer
+        # Clean up renderer and temp scaled mesh
         depth_renderer.close()
+        try:
+            os.unlink(tmp_mesh.name)
+        except OSError:
+            pass
 
 if __name__ == "__main__":
     main()

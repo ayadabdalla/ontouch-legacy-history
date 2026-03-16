@@ -1,5 +1,5 @@
 """
-Offline ICP-based object pose tracking — multi-object, multi-camera.
+Offline ICP-based object pose tracking — supports different objects, multi-camera views.
 
 Skips segmentation — masks must already exist.  For each recording × camera
 pair the masked depth is back-projected to a point cloud and aligned to a
@@ -8,8 +8,7 @@ optionally robot frame).
 
 Config is loaded from ../conf/offline_icp_pose_tracking.yaml.
 
-    python offline_icp_pose_tracking.py
-
+Input: collected recordings with RGB-D frames and segmentation masks.
 Per-recording metadata (metadata/metadata.npy) is read automatically to
 obtain:
   * cameras_used            – which cameras to run (unless overridden in cfg)
@@ -536,6 +535,7 @@ def run_camera_pipeline(
     cfg,
     obj_cfg,
     shared_scale_matrix: np.ndarray | None = None,
+    mesh_scale: float = 1.0,
 ) -> np.ndarray | None:
     """Run the full ICP pipeline for one camera in one recording.
 
@@ -776,6 +776,7 @@ def run_camera_pipeline(
         "mesh_path":                  str(get_mesh_path(recording_dir, cfg, obj_cfg)),
         "cad_centroid_in_mesh_frame": cad_centroid,
         "pca_scale_matrix":           scale_matrix if scale_matrix is not None else np.eye(3),
+        "mesh_scale_scalar":          float(mesh_scale),
     }
     if cam2robot is not None:
         save_dict["T_robot_from_cad"] = np.array(T_robot_list)
@@ -890,6 +891,7 @@ def run_pipeline(cfg):
             scale = run_camera_pipeline(
                 rec_dir, cam_name, cad_pcd, cad_centroid, meta, cfg, obj_cfg,
                 shared_scale_matrix=None if cam_name == ref_cam else shared_scale_matrix,
+                mesh_scale=mesh_scale,
             )
             if cam_name == ref_cam and scale is not None:
                 shared_scale_matrix = scale
