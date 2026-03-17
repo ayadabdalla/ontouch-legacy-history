@@ -121,6 +121,7 @@ OUTPUTS   ({recording_root}/{OUTPUT_DIR_NAME}/)
 import contextlib
 import glob as glob_module
 import os
+import shutil
 import tempfile
 import time
 import logging

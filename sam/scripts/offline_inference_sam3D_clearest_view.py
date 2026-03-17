@@ -43,7 +43,7 @@ DEPTH_SCALE = scfg.depth_scale[cam]
 print("SAM3D Initialized")
 
 DATA_ROOT = "/mnt/air_lab_drive/ayad/ontouch_data"
-SKIP_CATEGORIES = {"berry"}
+SKIP_CATEGORIES = {"berry", "orange", "banana"}
 
 
 def _find_extracted_dirs(root):
