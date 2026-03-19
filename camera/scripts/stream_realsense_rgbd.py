@@ -1,6 +1,7 @@
 # double click ctrl+c to stop the camera streaming
 import os
 import logging
+os.environ["QT_QPA_PLATFORM"] = "xcb"
 import cv2
 import numpy as np
 from omegaconf import OmegaConf
@@ -12,7 +13,7 @@ logger.addHandler(logging.StreamHandler())
 
 cameras_info = {
     # "D435_0": "243522070364",
-    # "D435_1": "244222071045",
+    "D435_1": "244222071045",
     # "D435_2": "243522070385",
     "D405": "218622278131"
 }
@@ -29,10 +30,22 @@ for camera_name, serial_number in cameras_info.items():
     cameras[camera_name] = RealSenseCamera()
     cameras[camera_name].initialize_stream(serial_number=serial_number,cfg=cfg)
 
+# terminate and close the camer stream on ctrl+c
+import signal
+def signal_handler(sig, frame):
+    print('You pressed Ctrl+C! Stopping camera streams...')
+    for camera in cameras.values():
+        camera.stop_stream()
+    print("Camera streams stopped. Exiting.")
+    exit(0)
+signal.signal(signal.SIGINT, signal_handler)
+
 while True:
     for camera_name in cameras.keys():
         color, depth, depth_scale = cameras[camera_name].get_aligned_rgbd()
         # convert to rgb
+        if color is None or depth is None:
+            continue
         color = cv2.cvtColor(color, cv2.COLOR_BGR2RGB)
         cv2.imshow("depth", depth)
         cv2.imshow("color", color)

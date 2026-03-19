@@ -3,4 +3,4 @@
 	url = https://github.com/ayadabdalla/digit-interface
 [submodule "pyorbbecsdk"]
     path = pyorbbecsdk
-    url = https://github.com/ayadabdalla/pyorbbecsdk
+	url = https://github.com/orbbec/pyorbbecsdk

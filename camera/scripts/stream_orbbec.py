@@ -42,7 +42,7 @@ def main():
     import termios
 
     def wait_for_keypress():
-        print("Press any key to continue...")
+        print("Press v: stream view, s: save an image, q: quit...")
         fd = sys.stdin.fileno()
         old_settings = termios.tcgetattr(fd)
         try:
@@ -84,6 +84,15 @@ def main():
             elif key == 's':
                 cv2.imwrite("color_image.png", color_image)
                 print("saved image")
+            elif key == 'v':
+                while True:
+                    color_image = get_image_from_stream(pipeline)
+                    if color_image is None:
+                        print("No image retrieved from stream")
+                        continue
+                    cv2.imshow("orbbec stream",color_image)
+                    # print("next")
+                    cv2.waitKey(1)
         except KeyboardInterrupt:
             break
     pipeline.stop()
