@@ -1,6 +1,6 @@
 # environment
 .ontouch_venv
-.venv
+.venv*
 *.code-workspace
 
 # cache files

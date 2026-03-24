@@ -2,6 +2,7 @@ import sys
 from scipy.optimize import minimize
 import numpy as np
 import os
+from omegaconf import OmegaConf
 from playground.rs_json_analyzer import load_json
 from utils.transformations import (
     inverse_transform,
@@ -15,13 +16,12 @@ from utils.robot import (
 # script configurations
 repository_directory = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 print(f"Repository directory: {repository_directory}")
-camera_name = "d405_hand_mounted"
+cfg = OmegaConf.load(f"{repository_directory}/calibration/conf/camera_extrinsics_optimizer.yaml")
+camera_name = cfg.camera_name
+directory_path = cfg.pose_pairs_directory
 
 Ts_marker_board_in_camera = []
 Ts_tcp_in_robot = []
-
-# in a directory load all the json files
-directory_path =f"/home/epon04yc/ontouch/calibration/data/d405_hand_mounted/rgbd_data_rsd405/scan_20250528_153210"
 
 def get_file_id(filename: str):
     """Extract zero-padded 4-digit ID from filename."""

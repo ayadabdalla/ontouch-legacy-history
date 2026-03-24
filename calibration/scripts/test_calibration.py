@@ -6,26 +6,18 @@ from omegaconf import OmegaConf
 from calibration.kalibr_detector import RealSenseCamera
 
 repository_directory = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# camera_name = "orbbec"
-# # load the previously saved transform
-# T = np.load(
-#     f"{repository_directory}/calibration/data/{camera_name}/robotbase_camera_transform_{camera_name}_fr4.npy",
-#     allow_pickle=True,
-# )
-# # create point cloud using the rgbd images in the folder
-# rgb = cv2.imread(
-#     "/home/ayad/ontouch/test_overlay/Color_1920x1080_275931471ms_e00000_00000.png",
-# )
-# # convert to rgb
-# rgb = cv2.cvtColor(rgb, cv2.COLOR_BGR2RGB)
-# depth = np.load("/home/ayad/ontouch/test_overlay/extracted_RawDepth_275931472ms_e00000_00000.raw.npy",allow_pickle=False)
 
-T =np.load(f"{repository_directory}/data/realsense_D435/robotbase_camera_transform_realsense_D435_fr4.npy", allow_pickle=True) #TODO:: get from config file
+# load config
+cfg = OmegaConf.load(f"{repository_directory}/calibration/conf/test_calibration.yaml")
+camera_name = cfg.camera_name
+
+T = np.load(
+    f"{repository_directory}/calibration/data/{camera_name}/robotbase_camera_transform_{camera_name}_fr4.npy",
+    allow_pickle=True,
+)
 rs_camera = RealSenseCamera()
-# build config from yaml file
-config_path = f"{repository_directory}/conf/kalibr.yaml"
-cfg = OmegaConf.load(config_path)
-rs_camera.initialize_stream("244222071045",cfg=cfg)
+kalibr_cfg = OmegaConf.load(f"{repository_directory}/calibration/conf/kalibr.yaml")
+rs_camera.initialize_stream(cfg.serial, cfg=kalibr_cfg)
 rgb, depth, scale = rs_camera.get_aligned_rgbd()
 intrinsics = rs_camera.get_intrinsics()
 print("Intrinsics:", intrinsics)
